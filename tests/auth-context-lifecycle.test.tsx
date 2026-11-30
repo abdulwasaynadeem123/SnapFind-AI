@@ -355,35 +355,17 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
     expect(screen.getByTestId("user-id").textContent).toBe("null");
   });
 
-  it("AuthModal disables Google button while popup is open, closes on completion, and forwards cancellation", async () => {
-    const googleSession = {
-      access_token: "google-tok",
-      expires_at: Math.floor(Date.now() / 1000) + 3600,
-      user: {
-        id: "google-modal-user",
-        email: "ad.wasay.123@gmail.com",
-        created_at: "2026-01-01T00:00:00Z",
-        email_confirmed_at: "2026-01-01T00:00:00Z",
-        app_metadata: { provider: "google" },
-        user_metadata: { full_name: "Abdul Wasay" },
-      },
-    };
+  it("AuthModal starts same-tab Google redirect without claiming sign-in completed early", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
     mockSignInWithOAuth.mockResolvedValue({
       data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" },
       error: null,
     });
-    mockExchangeCodeForSession.mockResolvedValue({
-      data: { session: googleSession },
-      error: null,
-    });
-
-    const originalOpen = window.open;
-    const mockPopup = { closed: false, close: vi.fn(), focus: vi.fn() };
-    window.open = vi.fn().mockReturnValue(mockPopup);
+    const assignSpy = vi.fn();
+    const originalAssign = window.location.assign;
+    Object.defineProperty(window.location, "assign", { configurable: true, value: assignSpy });
     const onClose = vi.fn();
     const addToast = vi.fn();
-
     try {
       render(
         <AuthProvider>
@@ -391,40 +373,17 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
           <AuthModal onClose={onClose} initialMode="login" addToast={addToast} />
         </AuthProvider>
       );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("loading").textContent).toBe("false");
-      });
-
-      const googleBtn = screen.getByRole("button", { name: /Continue with Google/i });
+      await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
       await act(async () => {
-        googleBtn.click();
+        screen.getByRole("button", { name: /Continue with Google/i }).click();
       });
-
-      await waitFor(() => {
-        expect(screen.getByRole("button", { name: /Waiting for Google Sign-In/i })).toBeTruthy();
-      });
-      expect((screen.getByRole("button", { name: /Waiting for Google Sign-In/i }) as HTMLButtonElement).disabled).toBe(true);
-
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            data: { type: "OAUTH_AUTH_CALLBACK", code: "pkce-modal-code", isRecoveryCallback: false },
-          })
-        );
-      });
-
-      await waitFor(() => {
-        expect(onClose).toHaveBeenCalledTimes(1);
-      });
-      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: "Signed In", type: "success" }));
+      expect(assignSpy).toHaveBeenCalledWith("https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google");
+      expect(onClose).not.toHaveBeenCalled();
+      expect(addToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Signed In" }));
     } finally {
-      window.open = originalOpen;
+      Object.defineProperty(window.location, "assign", { configurable: true, value: originalAssign });
     }
-  });
-
-  it("surfaces actionable 403 Access Denied message in AuthModal banner when OAuth callback returns access_denied", async () => {
+  });  it("surfaces actionable 403 Access Denied message in AuthModal banner when OAuth callback returns access_denied", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
     window.history.replaceState(
       {},
@@ -448,7 +407,7 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
     expect(window.location.search).toBe("");
   });
 
-  it("validates postMessage origin & source, deduplicates callbacks, and does not cancel while PKCE exchange is in flight", async () => {
+  it("exchanges the Google PKCE callback code on the original app tab", async () => {
     const googleSession = {
       access_token: "google-tok-slow",
       expires_at: Math.floor(Date.now() / 1000) + 3600,
@@ -461,118 +420,26 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
         user_metadata: { full_name: "Abdul Wasay" },
       },
     };
-    mockGetSession.mockResolvedValue({ data: { session: null } });
-    mockSignInWithOAuth.mockResolvedValue({
-      data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" },
-      error: null,
-    });
-
+    window.history.replaceState({}, "", "/?code=pkce-verified-code");
     let resolveSlowExchange!: (val: any) => void;
     mockExchangeCodeForSession.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveSlowExchange = resolve;
-        })
+      () => new Promise((resolve) => { resolveSlowExchange = resolve; })
     );
+    mockGetSession.mockResolvedValue({ data: { session: null } });
 
-    const originalOpen = window.open;
-    const mockPopup = { closed: false, close: vi.fn(), focus: vi.fn() } as unknown as Window & {
-      close: ReturnType<typeof vi.fn>;
-      focus: ReturnType<typeof vi.fn>;
-    };
-    const otherSource = { closed: false } as unknown as Window;
-    window.open = vi.fn().mockReturnValue(mockPopup);
+    render(<AuthProvider><Probe /></AuthProvider>);
+    await waitFor(() => expect(mockExchangeCodeForSession).toHaveBeenCalledWith("pkce-verified-code"));
+    expect(screen.getByTestId("loading").textContent).toBe("true");
 
-    try {
-      let latestCtx!: ReturnType<typeof useAuth>;
-      render(
-        <AuthProvider>
-          <Probe onReady={(ctx) => { latestCtx = ctx; }} />
-        </AuthProvider>
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("loading").textContent).toBe("false");
-      });
-
-      let signInPromise!: Promise<{ error?: string; cancelled?: boolean }>;
-      act(() => {
-        signInPromise = latestCtx.signInWithGoogle();
-      });
-
-      await waitFor(() => {
-        expect(window.open).toHaveBeenCalledTimes(1);
-      });
-
-      // Spoofed origin or unexpected source must be ignored
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: "https://evil.example.com",
-            source: mockPopup,
-            data: { type: "OAUTH_AUTH_CALLBACK", callbackId: "bad-origin", code: "spoofed-code" },
-          })
-        );
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            source: otherSource,
-            data: { type: "OAUTH_AUTH_CALLBACK", callbackId: "bad-source", code: "spoofed-code-2" },
-          })
-        );
-      });
-      expect(mockExchangeCodeForSession).not.toHaveBeenCalled();
-
-      // Legitimate callback arrives from active popup right before popup closes, while exchange takes > 800ms
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            source: mockPopup,
-            data: {
-              type: "OAUTH_AUTH_CALLBACK",
-              callbackId: "valid-cb-1",
-              code: "pkce-verified-code",
-              isRecoveryCallback: false,
-            },
-          })
-        );
-        // Duplicate callback delivery must be ignored
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            source: mockPopup,
-            data: {
-              type: "OAUTH_AUTH_CALLBACK",
-              callbackId: "valid-cb-1",
-              code: "pkce-verified-code",
-              isRecoveryCallback: false,
-            },
-          })
-        );
-      });
-
-      expect(mockExchangeCodeForSession).toHaveBeenCalledTimes(1);
-
-      // Popup closes immediately while code exchange is still pending; must NOT reject as cancelled
-      mockPopup.closed = true;
-      await new Promise((r) => setTimeout(r, 850));
-
-      await act(async () => {
-        resolveSlowExchange({ data: { session: googleSession }, error: null });
-      });
-
-      const res = await signInPromise;
-      expect(res).toEqual({});
-      await waitFor(() => {
-        expect(screen.getByTestId("user-id").textContent).toBe("google-user-verified");
-      });
-    } finally {
-      window.open = originalOpen;
-    }
-  });
-
-  it("executes dedicated lightweight /auth/callback popup script without mounting main app, posts to opener, and closes", async () => {
+    await act(async () => {
+      resolveSlowExchange({ data: { session: googleSession }, error: null });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("loading").textContent).toBe("false");
+      expect(screen.getByTestId("user-id").textContent).toBe("google-user-verified");
+    });
+    expect(mockExchangeCodeForSession).toHaveBeenCalledTimes(1);
+  });  it("executes dedicated lightweight /auth/callback popup script without mounting main app, posts to opener, and closes", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const callbackScript = fs.readFileSync(
