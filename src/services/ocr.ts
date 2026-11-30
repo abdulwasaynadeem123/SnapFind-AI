@@ -128,6 +128,7 @@ class OCRWorkerManager {
           return worker;
         } catch (err) {
           console.warn("[OCRWorkerManager] Client Tesseract worker unavailable; using server OCR fallback.", err);
+          this.isWorkerSupported = false;
           slot!.instance = null;
           slot!.promise = null;
           return null;
