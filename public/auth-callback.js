@@ -8,9 +8,7 @@
 
   if (closeBtn) {
     closeBtn.addEventListener("click", function () {
-      try {
-        window.close();
-      } catch (_) {}
+      try { window.close(); } catch (_) {}
     });
   }
 
@@ -35,7 +33,6 @@
       searchParams.get("error_code") ||
       (hashParams && hashParams.get("error_code")) ||
       errorCode;
-
     var code = searchParams.get("code") || "";
     var flowId = searchParams.get("sb_flow_id") || "";
     var type = searchParams.get("type") || (hashParams && hashParams.get("type")) || "";
@@ -43,7 +40,6 @@
     var refreshToken = (hashParams && hashParams.get("refresh_token")) || "";
     var expiresAt = (hashParams && hashParams.get("expires_at")) || "";
     var expiresIn = (hashParams && hashParams.get("expires_in")) || "";
-
     var isRecoveryCallback = type === "recovery";
     var callbackId = [code || accessToken || errorCode || "empty", String(Date.now())].join(":");
 
@@ -52,101 +48,58 @@
     } catch (_) {}
 
     if (errorCode) {
-      return {
-        type: "OAUTH_AUTH_ERROR",
-        callbackId: callbackId,
-        error: errorCode,
-        errorDescription: errorDescription || "Authentication failed.",
-        isRecoveryCallback: isRecoveryCallback,
-      };
+      return { type: "OAUTH_AUTH_ERROR", callbackId: callbackId, error: errorCode, errorDescription: errorDescription || "Authentication failed.", isRecoveryCallback: isRecoveryCallback };
     }
-
     if (code) {
-      return {
-        type: "OAUTH_AUTH_CALLBACK",
-        callbackId: callbackId,
-        code: code,
-        flowId: flowId || undefined,
-        isRecoveryCallback: isRecoveryCallback,
-      };
+      return { type: "OAUTH_AUTH_CALLBACK", callbackId: callbackId, code: code, flowId: flowId || undefined, isRecoveryCallback: isRecoveryCallback };
     }
-
     if (accessToken) {
-      return {
-        type: "OAUTH_AUTH_HASH_TOKENS",
-        callbackId: callbackId,
-        accessToken: accessToken,
-        refreshToken: refreshToken || undefined,
-        expiresAt: expiresAt ? Number(expiresAt) : undefined,
-        expiresIn: expiresIn ? Number(expiresIn) : undefined,
-        isRecoveryCallback: isRecoveryCallback,
-      };
+      return { type: "OAUTH_AUTH_HASH_TOKENS", callbackId: callbackId, accessToken: accessToken, refreshToken: refreshToken || undefined, expiresAt: expiresAt ? Number(expiresAt) : undefined, expiresIn: expiresIn ? Number(expiresIn) : undefined, isRecoveryCallback: isRecoveryCallback };
     }
-
-    return {
-      type: "OAUTH_AUTH_ERROR",
-      callbackId: callbackId,
-      error: "missing_callback_params",
-      errorDescription: "No authorization code was returned from Google Sign-In.",
-      isRecoveryCallback: false,
-    };
+    return { type: "OAUTH_AUTH_ERROR", callbackId: callbackId, error: "missing_callback_params", errorDescription: "No authorization code was returned from Google Sign-In.", isRecoveryCallback: false };
   }
 
   function deliverPayload(payload) {
     var deliveredToOpener = false;
+    var deliveredToChannel = false;
     var hasOpener = Boolean(window.opener && window.opener !== window);
 
     if (hasOpener) {
       try {
         window.opener.postMessage(payload, window.location.origin);
         deliveredToOpener = true;
-      } catch (_) {
-        deliveredToOpener = false;
-      }
+      } catch (_) {}
     }
 
-    if (!deliveredToOpener && typeof BroadcastChannel !== "undefined") {
+    // Always publish through BroadcastChannel as a second delivery path.
+    // postMessage can succeed without the opener's app receiving/accepting the event
+    // (for example after a browsing-context isolation change).
+    if (typeof BroadcastChannel !== "undefined") {
       try {
         var channel = new BroadcastChannel(CHANNEL_NAME);
         channel.postMessage(payload);
         channel.close();
-        deliveredToOpener = true;
+        deliveredToChannel = true;
       } catch (_) {}
     }
 
+    var delivered = deliveredToOpener || deliveredToChannel;
     if (payload.type === "OAUTH_AUTH_ERROR") {
-      showManualClose(
-        "Google Sign-In could not complete",
-        deliveredToOpener
-          ? "You can close this window and check your SnapFind AI tab."
-          : "Please close this window and return to your SnapFind AI tab."
-      );
-    } else if (!deliveredToOpener) {
-      showManualClose(
-        "Return to SnapFind AI",
-        "Could not reach the original SnapFind AI window. Please close this popup and try again."
-      );
+      showManualClose("Google Sign-In could not complete", delivered
+        ? "You can close this window and check your SnapFind AI tab."
+        : "Please close this window and return to your SnapFind AI tab.");
+    } else if (!delivered) {
+      showManualClose("Return to SnapFind AI", "Could not reach the original SnapFind AI window. Please close this popup and try again.");
     }
 
-    try {
-      window.close();
-    } catch (_) {}
-
+    try { window.close(); } catch (_) {}
     setTimeout(function () {
-      try {
-        if (!window.closed) {
-          window.close();
-        }
-      } catch (_) {}
+      try { if (!window.closed) window.close(); } catch (_) {}
       if (!window.closed && payload.type !== "OAUTH_AUTH_ERROR") {
-        showManualClose(
-          "Sign-In Complete",
-          "Authentication was sent to your SnapFind AI window. You can close this tab."
-        );
+        showManualClose("Sign-In Complete", "Authentication was sent to your SnapFind AI window. You can close this tab.");
       }
     }, 180);
   }
 
-  var payload = parseOAuthCallbackParams();
-  deliverPayload(payload);
+  deliverPayload(parseOAuthCallbackParams());
 })();
