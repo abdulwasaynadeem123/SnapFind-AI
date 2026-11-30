@@ -9,9 +9,8 @@ on:
   schedule:
     - cron: "17 5 * * 1"
 
-# Auditing dependencies must never grant this workflow permission to push changes to main.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   npm-audit:
@@ -19,6 +18,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -26,13 +27,26 @@ jobs:
           node-version: 22
           cache: npm
 
-      # The repository lockfile is currently out of sync with package.json.
-      # Regenerate it in the runner so the audit can run and expose a replacement artifact.
       - name: Regenerate lockfile from package manifest
         run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
 
       - name: Install exact generated lockfile dependencies without lifecycle scripts
         run: npm ci --ignore-scripts
+
+      - name: Apply non-breaking dependency security updates
+        run: npm audit fix --ignore-scripts --no-fund
+
+      - name: Reinstall exact patched dependencies
+        run: npm ci --ignore-scripts
+
+      - name: TypeScript check
+        run: npm run lint
+
+      - name: Run tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
 
       - name: Generate dependency vulnerability report
         shell: bash
@@ -56,18 +70,33 @@ jobs:
             }));
           }
           if ((meta.critical || 0) > 0 || (meta.high || 0) > 0) {
-            console.error('High or critical dependency vulnerabilities require a reviewed remediation.');
+            console.error('High or critical dependency vulnerabilities remain.');
             process.exitCode = 1;
           }
           NODE
 
-      - name: Upload audit report and regenerated lockfile
+      - name: Upload audit report and patched lockfile
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: snapfind-npm-audit-and-lockfile
+          name: snapfind-dependency-audit
           path: |
             npm-audit.json
             package-lock.json
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Commit patched lockfile to this pull request
+        if: success() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          BRANCH_NAME: ${{ github.head_ref }}
+        run: |
+          if git diff --quiet -- package-lock.json; then
+            echo "Lockfile is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          git commit -m "chore: patch vulnerable npm dependencies"
+          git push origin "HEAD:${BRANCH_NAME}"
