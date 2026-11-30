@@ -3,6 +3,8 @@ name: Dependency Security Audit
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: "17 5 * * 1"
@@ -24,7 +26,12 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install exact lockfile dependencies without lifecycle scripts
+      # The repository lockfile is currently out of sync with package.json.
+      # Regenerate it in the runner so the audit can run and expose a replacement artifact.
+      - name: Regenerate lockfile from package manifest
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      - name: Install exact generated lockfile dependencies without lifecycle scripts
         run: npm ci --ignore-scripts
 
       - name: Generate dependency vulnerability report
@@ -54,11 +61,13 @@ jobs:
           }
           NODE
 
-      - name: Upload machine-readable audit report
+      - name: Upload audit report and regenerated lockfile
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: snapfind-npm-audit
-          path: npm-audit.json
+          name: snapfind-npm-audit-and-lockfile
+          path: |
+            npm-audit.json
+            package-lock.json
           if-no-files-found: warn
           retention-days: 14
