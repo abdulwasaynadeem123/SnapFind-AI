@@ -110,6 +110,8 @@ describe("UI Components Integrity, Navigation, Pagination & Branding", () => {
       />
     );
 
+    // Temporary CI diagnostic: expose why the first page is empty, if it is.
+    console.log("ScreenshotGrid diagnostic", { itemCount: items.length, headingCount: container.querySelectorAll("h3").length, text: container.textContent?.slice(-1200) });
     // Page 1 shows 12 items and PaginationControls switches to page 2
     expect(screen.getByText("Screenshot Item 1")).toBeInTheDocument();
     expect(screen.queryByText("Screenshot Item 15")).not.toBeInTheDocument();
