@@ -11,6 +11,7 @@ import { NotificationService } from "../services/notificationService";
 export interface GoogleSignInResult {
   error?: string;
   cancelled?: boolean;
+  redirecting?: boolean;
 }
 
 interface AuthContextType {
@@ -977,27 +978,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!isSupabaseConfigured) {
       return { error: AUTH_UNCONFIGURED_ERROR };
     }
+    if (typeof window === "undefined") {
+      return { error: "Google Sign-In requires a browser window." };
+    }
 
-    // Prevent duplicate concurrent OAuth flows (which would overwrite the PKCE code_verifier)
+    // Prevent duplicate requests while the OAuth URL is being prepared.
     if (pendingOAuthPromiseRef.current) {
-      if (oauthPopupRef.current && !oauthPopupRef.current.closed) {
-        try {
-          oauthPopupRef.current.focus();
-        } catch {}
-      }
       return pendingOAuthPromiseRef.current;
     }
 
     const flowPromise = (async (): Promise<GoogleSignInResult> => {
       try {
-        const canonicalOrigin =
-          typeof window !== "undefined"
-            ? window.location.origin.replace(/\/+$/, "")
-            : "https://snapfind.ai.studio";
-
-        const redirectTo = `${canonicalOrigin}/auth/callback`;
-
-        // Always obtain the OAuth URL without redirecting the current window so we can open a popup.
+        // Use a same-tab redirect. The PKCE verifier remains in this origin's
+        // storage, and AuthProvider exchanges the returned ?code= on app load.
+        const redirectTo = new URL("/", window.location.origin).toString();
         const { data, error } = await supabase.auth.signInWithOAuth({
           provider: "google",
           options: {
@@ -1014,101 +1008,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.error("[AuthContext] Supabase Google OAuth error:", error.message);
           return { error: error.message };
         }
-
         if (!data?.url) {
           return { error: "Could not initialize Google Sign-In URL. Check Supabase Google provider settings." };
         }
 
-        if (typeof window === "undefined") {
-          return { error: "Google Sign-In requires a browser window." };
-        }
-
-        const width = 520;
-        const height = 660;
-        const left = Math.max(0, Math.round((window.screen?.width || 1280) / 2 - width / 2));
-        const top = Math.max(0, Math.round((window.screen?.height || 800) / 2 - height / 2));
-        const popup = window.open(
-          data.url,
-          OAUTH_POPUP_NAME,
-          `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,status=no,resizable=yes,scrollbars=yes`
-        );
-
-        if (!popup || popup.closed || typeof popup.closed === "undefined") {
-          return {
-            error: "Pop-up window was blocked by your browser. Please allow pop-ups for this site and click Continue with Google again.",
-          };
-        }
-
-        oauthPopupRef.current = popup;
-        try {
-          popup.focus();
-        } catch {}
-
-        return await new Promise<GoogleSignInResult>((resolve) => {
-          let settled = false;
-          let callbackReceived = false;
-          let closeGraceTimer: ReturnType<typeof setTimeout> | null = null;
-
-          const markCallbackReceived = () => {
-            callbackReceived = true;
-            if (closeGraceTimer) {
-              clearTimeout(closeGraceTimer);
-              closeGraceTimer = null;
-            }
-          };
-
-          const cleanup = () => {
-            if (pollTimer) clearInterval(pollTimer);
-            if (timeoutTimer) clearTimeout(timeoutTimer);
-            if (closeGraceTimer) clearTimeout(closeGraceTimer);
-            if (settlePendingOAuthRef.current === settle) {
-              settlePendingOAuthRef.current = null;
-            }
-            if (markOAuthCallbackReceivedRef.current === markCallbackReceived) {
-              markOAuthCallbackReceivedRef.current = null;
-            }
-            if (oauthPopupRef.current === popup) {
-              oauthPopupRef.current = null;
-            }
-          };
-
-          const settle = (result: GoogleSignInResult) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            try {
-              if (!popup.closed) popup.close();
-            } catch {}
-            resolve(result);
-          };
-
-          settlePendingOAuthRef.current = settle;
-          markOAuthCallbackReceivedRef.current = markCallbackReceived;
-
-          const pollTimer = setInterval(() => {
-            try {
-              if (popup.closed && !callbackReceived && !closeGraceTimer) {
-                // Allow any postMessage/BroadcastChannel message queued right before window.close() to deliver first.
-                closeGraceTimer = setTimeout(() => {
-                  if (!callbackReceived) {
-                    settle({
-                      cancelled: true,
-                      error: "Google Sign-In was cancelled before completion.",
-                    });
-                  }
-                }, 450);
-              }
-            } catch {
-              // Cross-origin popup access error ignored until closed
-            }
-          }, 300);
-
-          const timeoutTimer = setTimeout(() => {
-            settle({
-              error: "Google Sign-In timed out. Please try again.",
-            });
-          }, OAUTH_POPUP_TIMEOUT_MS);
-        });
+        // Full-page navigation avoids popup blockers, COOP/opener isolation,
+        // and callback-message races. Never report success before callback exchange.
+        window.location.assign(data.url);
+        return { redirecting: true };
       } catch (err: any) {
         console.error("[AuthContext] Supabase Google Auth exception:", err);
         return { error: err?.message || "Google authentication failed" };
