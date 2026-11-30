@@ -220,264 +220,78 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
     expect(screen.getByTestId("user-id").textContent).toBe("null");
   });
 
-  it("opens a popup in top-level windows (without redirecting current tab) and completes PKCE exchange via postMessage", async () => {
-    const googleSession = {
-      access_token: "google-tok",
-      expires_at: Math.floor(Date.now() / 1000) + 3600,
-      user: {
-        id: "google-user-99",
-        email: "ad.wasay.123@gmail.com",
-        created_at: "2026-01-01T00:00:00Z",
-        email_confirmed_at: "2026-01-01T00:00:00Z",
-        app_metadata: { provider: "google" },
-        user_metadata: { full_name: "Abdul Wasay" },
-      },
-    };
+  it("starts Google OAuth with a same-tab PKCE redirect", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
     mockSignInWithOAuth.mockResolvedValue({
       data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" },
       error: null,
     });
-    mockExchangeCodeForSession.mockResolvedValue({
-      data: { session: googleSession },
-      error: null,
-    });
-
-    const originalOpen = window.open;
-    const mockPopup = { closed: false, close: vi.fn(), focus: vi.fn() } as unknown as Window & {
-      close: ReturnType<typeof vi.fn>;
-      focus: ReturnType<typeof vi.fn>;
-    };
-    const openSpy = vi.fn().mockReturnValue(mockPopup);
-    window.open = openSpy;
-
+    const assignSpy = vi.fn();
+    const originalAssign = window.location.assign;
+    Object.defineProperty(window.location, "assign", { configurable: true, value: assignSpy });
     try {
       let latestCtx!: ReturnType<typeof useAuth>;
-      render(
-        <AuthProvider>
-          <Probe onReady={(ctx) => { latestCtx = ctx; }} />
-        </AuthProvider>
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("loading").textContent).toBe("false");
-      });
-
-      let signInPromise!: Promise<{ error?: string; cancelled?: boolean }>;
-      act(() => {
-        signInPromise = latestCtx.signInWithGoogle();
-      });
-
-      await waitFor(() => {
-        expect(openSpy).toHaveBeenCalledWith(
-          "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google",
-          "snapfind_google_oauth",
-          expect.any(String)
-        );
-      });
-
-      expect(mockSignInWithOAuth).toHaveBeenCalledWith(
-        expect.objectContaining({
-          provider: "google",
-          options: expect.objectContaining({
-            skipBrowserRedirect: true,
-            redirectTo: `${window.location.origin}/auth/callback`,
-          }),
-        })
-      );
-
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            data: { type: "OAUTH_AUTH_CALLBACK", code: "pkce-google-code-123", isRecoveryCallback: false },
-          })
-        );
-      });
-
-      const res = await signInPromise;
-      expect(res).toEqual({});
-      await waitFor(() => {
-        expect(screen.getByTestId("user-id").textContent).toBe("google-user-99");
-      });
-      expect(mockExchangeCodeForSession).toHaveBeenCalledWith("pkce-google-code-123");
-      expect(mockPopup.close).toHaveBeenCalled();
+      render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
+      await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+      let result!: { error?: string; cancelled?: boolean; redirecting?: boolean };
+      await act(async () => { result = await latestCtx.signInWithGoogle(); });
+      expect(mockSignInWithOAuth).toHaveBeenCalledWith(expect.objectContaining({
+        provider: "google",
+        options: expect.objectContaining({
+          skipBrowserRedirect: true,
+          redirectTo: `${window.location.origin}/`,
+        }),
+      }));
+      expect(assignSpy).toHaveBeenCalledWith("https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google");
+      expect(result).toEqual({ redirecting: true });
     } finally {
-      window.open = originalOpen;
+      Object.defineProperty(window.location, "assign", { configurable: true, value: originalAssign });
     }
-  });
-
-  it("prevents duplicate Google OAuth requests and focuses existing popup on concurrent clicks", async () => {
-    const googleSession = {
-      access_token: "google-tok",
-      expires_at: Math.floor(Date.now() / 1000) + 3600,
-      user: {
-        id: "google-user-dup",
-        email: "ad.wasay.123@gmail.com",
-        created_at: "2026-01-01T00:00:00Z",
-        email_confirmed_at: "2026-01-01T00:00:00Z",
-        app_metadata: { provider: "google" },
-        user_metadata: { full_name: "Abdul Wasay" },
-      },
-    };
+  });  it("deduplicates concurrent Google OAuth requests and starts only one redirect", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
-    mockSignInWithOAuth.mockResolvedValue({
-      data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" },
-      error: null,
-    });
-    mockExchangeCodeForSession.mockResolvedValue({
-      data: { session: googleSession },
-      error: null,
-    });
-
-    const originalOpen = window.open;
-    const mockPopup = { closed: false, close: vi.fn(), focus: vi.fn() } as unknown as Window & {
-      close: ReturnType<typeof vi.fn>;
-      focus: ReturnType<typeof vi.fn>;
-    };
-    const openSpy = vi.fn().mockReturnValue(mockPopup);
-    window.open = openSpy;
-
+    let resolveOAuth!: (value: any) => void;
+    mockSignInWithOAuth.mockImplementation(() => new Promise((resolve) => { resolveOAuth = resolve; }));
+    const assignSpy = vi.fn();
+    const originalAssign = window.location.assign;
+    Object.defineProperty(window.location, "assign", { configurable: true, value: assignSpy });
     try {
       let latestCtx!: ReturnType<typeof useAuth>;
-      render(
-        <AuthProvider>
-          <Probe onReady={(ctx) => { latestCtx = ctx; }} />
-        </AuthProvider>
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("loading").textContent).toBe("false");
-      });
-
-      let p1!: Promise<{ error?: string; cancelled?: boolean }>;
-      let p2!: Promise<{ error?: string; cancelled?: boolean }>;
-      act(() => {
-        p1 = latestCtx.signInWithGoogle();
-        p2 = latestCtx.signInWithGoogle();
-      });
-
-      await waitFor(() => {
-        expect(openSpy).toHaveBeenCalledTimes(1);
-      });
+      render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
+      await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+      let p1!: Promise<{ error?: string; redirecting?: boolean }>;
+      let p2!: Promise<{ error?: string; redirecting?: boolean }>;
+      act(() => { p1 = latestCtx.signInWithGoogle(); p2 = latestCtx.signInWithGoogle(); });
       expect(mockSignInWithOAuth).toHaveBeenCalledTimes(1);
-      expect(mockPopup.focus).toHaveBeenCalled();
-
       await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            data: { type: "OAUTH_AUTH_CALLBACK", code: "pkce-dup-code", isRecoveryCallback: false },
-          })
-        );
+        resolveOAuth({ data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" }, error: null });
       });
-
       const [r1, r2] = await Promise.all([p1, p2]);
-      expect(r1).toEqual({});
-      expect(r2).toEqual({});
+      expect(r1).toEqual({ redirecting: true });
+      expect(r2).toEqual({ redirecting: true });
+      expect(assignSpy).toHaveBeenCalledTimes(1);
     } finally {
-      window.open = originalOpen;
+      Object.defineProperty(window.location, "assign", { configurable: true, value: originalAssign });
     }
-  });
-
-  it("handles blocked popups, user cancellation, OAuth popup errors, and expired popup sessions", async () => {
+  });  it("reports OAuth initialization errors without opening a popup", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
-    mockSignInWithOAuth.mockResolvedValue({
-      data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" },
-      error: null,
-    });
-
-    const originalOpen = window.open;
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     try {
       let latestCtx!: ReturnType<typeof useAuth>;
-      render(
-        <AuthProvider>
-          <Probe onReady={(ctx) => { latestCtx = ctx; }} />
-        </AuthProvider>
-      );
-
-      await waitFor(() => {
-        expect(screen.getByTestId("loading").textContent).toBe("false");
-      });
-
-      // 1. Blocked popup
-      window.open = vi.fn().mockReturnValue(null);
-      let blockedResult!: { error?: string; cancelled?: boolean };
-      await act(async () => {
-        blockedResult = await latestCtx.signInWithGoogle();
-      });
-      expect(blockedResult.error).toContain("Pop-up window was blocked");
-
-      // 2. User closes popup before completing OAuth
-      const closablePopup = { closed: false, close: vi.fn(), focus: vi.fn() };
-      window.open = vi.fn().mockReturnValue(closablePopup);
-      let cancelPromise!: Promise<{ error?: string; cancelled?: boolean }>;
-      act(() => {
-        cancelPromise = latestCtx.signInWithGoogle();
-      });
-      await waitFor(() => {
-        expect(window.open).toHaveBeenCalledTimes(1);
-      });
-      closablePopup.closed = true;
-      const cancelResult = await cancelPromise;
-      expect(cancelResult.cancelled).toBe(true);
-      expect(cancelResult.error).toContain("cancelled");
-
-      // 3. OAuth error forwarded from popup (e.g., 403 access_denied)
-      const errorPopup = { closed: false, close: vi.fn(), focus: vi.fn() };
-      window.open = vi.fn().mockReturnValue(errorPopup);
-      let errorPromise!: Promise<{ error?: string; cancelled?: boolean }>;
-      act(() => {
-        errorPromise = latestCtx.signInWithGoogle();
-      });
-      await waitFor(() => {
-        expect(window.open).toHaveBeenCalledTimes(1);
-      });
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            data: { type: "OAUTH_AUTH_ERROR", error: "access_denied", errorDescription: "Error 403 access_denied" },
-          })
-        );
-      });
-      const oauthErrResult = await errorPromise;
-      expect(oauthErrResult.error).toContain("Access Denied (403)");
-      expect(errorPopup.close).toHaveBeenCalled();
-
-      // 4. Expired session payload from popup is rejected cleanly
-      const expiredPopup = { closed: false, close: vi.fn(), focus: vi.fn() };
-      window.open = vi.fn().mockReturnValue(expiredPopup);
-      let expiredPromise!: Promise<{ error?: string; cancelled?: boolean }>;
-      act(() => {
-        expiredPromise = latestCtx.signInWithGoogle();
-      });
-      await waitFor(() => {
-        expect(window.open).toHaveBeenCalledTimes(1);
-      });
-      await act(async () => {
-        window.dispatchEvent(
-          new MessageEvent("message", {
-            origin: window.location.origin,
-            data: {
-              type: "OAUTH_AUTH_SUCCESS",
-              session: {
-                access_token: "expired-tok",
-                expires_at: Math.floor(Date.now() / 1000) - 60,
-                user: { id: "expired-user" },
-              },
-            },
-          })
-        );
-      });
-      const expiredResult = await expiredPromise;
-      expect(expiredResult.error).toContain("expired");
+      render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
+      await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+      mockSignInWithOAuth.mockResolvedValueOnce({ data: { url: null }, error: { message: "Google provider is not configured" } });
+      let failed!: { error?: string };
+      await act(async () => { failed = await latestCtx.signInWithGoogle(); });
+      expect(failed.error).toBe("Google provider is not configured");
+      mockSignInWithOAuth.mockResolvedValueOnce({ data: { url: null }, error: null });
+      let missingUrl!: { error?: string };
+      await act(async () => { missingUrl = await latestCtx.signInWithGoogle(); });
+      expect(missingUrl.error).toContain("Could not initialize Google Sign-In URL");
+      expect(openSpy).not.toHaveBeenCalled();
     } finally {
-      window.open = originalOpen;
+      openSpy.mockRestore();
     }
-  });
-
-  it("posts PKCE code to opener and closes popup automatically when landing on OAuth callback inside popup", async () => {
+  });  it("posts PKCE code to opener and closes popup automatically when landing on OAuth callback inside popup", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
     window.history.replaceState({}, "", "/?code=popup-pkce-code-789");
 
