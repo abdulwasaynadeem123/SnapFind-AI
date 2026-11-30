@@ -18,9 +18,8 @@ export interface OAuthPopupPayload {
 export function shouldInterceptOAuthPopupBeforeMount(): boolean {
   if (typeof window === "undefined") return false;
   const pathname = window.location.pathname || "/";
-  const search = window.location.search || "";
+  const searchParams = new URLSearchParams(window.location.search || "");
   const hash = window.location.hash || "";
-  const searchParams = new URLSearchParams(search);
   const hashParams =
     hash && (hash.includes("=") || hash.includes("access_token") || hash.includes("error"))
       ? new URLSearchParams(hash.replace(/^#\/?/, ""))
@@ -31,22 +30,18 @@ export function shouldInterceptOAuthPopupBeforeMount(): boolean {
     hashParams?.get("type") === "recovery" ||
     pathname === "/reset-password";
   if (isRecovery) return false;
-
-  if (pathname === "/auth/callback" || pathname === "/auth-callback.html") {
-    return true;
-  }
+  if (pathname === "/auth/callback" || pathname === "/auth-callback.html") return true;
 
   const isPopupContext =
     Boolean(window.opener && window.opener !== window) ||
     window.name === OAUTH_POPUP_NAME;
-
   if (!isPopupContext) return false;
 
   return Boolean(
     searchParams.get("code") ||
-      searchParams.get("error") ||
-      hashParams?.get("access_token") ||
-      hashParams?.get("error")
+    searchParams.get("error") ||
+    hashParams?.get("access_token") ||
+    hashParams?.get("error")
   );
 }
 
@@ -65,7 +60,6 @@ export function parseOAuthCallbackFromLocation(): OAuthPopupPayload {
     searchParams.get("error_code") ||
     hashParams?.get("error_code") ||
     errorCode;
-
   const code = searchParams.get("code") || "";
   const flowId = searchParams.get("sb_flow_id") || undefined;
   const type = searchParams.get("type") || hashParams?.get("type") || "";
@@ -90,17 +84,9 @@ export function parseOAuthCallbackFromLocation(): OAuthPopupPayload {
       isRecoveryCallback,
     };
   }
-
   if (code) {
-    return {
-      type: "OAUTH_AUTH_CALLBACK",
-      callbackId,
-      code,
-      flowId,
-      isRecoveryCallback,
-    };
+    return { type: "OAUTH_AUTH_CALLBACK", callbackId, code, flowId, isRecoveryCallback };
   }
-
   if (accessToken) {
     return {
       type: "OAUTH_AUTH_HASH_TOKENS",
@@ -112,7 +98,6 @@ export function parseOAuthCallbackFromLocation(): OAuthPopupPayload {
       isRecoveryCallback,
     };
   }
-
   return {
     type: "OAUTH_AUTH_ERROR",
     callbackId,
@@ -126,27 +111,29 @@ export function runLightweightOAuthPopupCallback(rootEl: HTMLElement | null): bo
   if (!shouldInterceptOAuthPopupBeforeMount()) return false;
 
   const payload = parseOAuthCallbackFromLocation();
-  let delivered = false;
+  let deliveredToOpener = false;
+  let deliveredToChannel = false;
   const hasOpener = Boolean(window.opener && window.opener !== window);
 
   if (hasOpener) {
     try {
       window.opener.postMessage(payload, window.location.origin);
-      delivered = true;
-    } catch {
-      delivered = false;
-    }
+      deliveredToOpener = true;
+    } catch {}
   }
 
-  if (!delivered && typeof BroadcastChannel !== "undefined") {
+  // Always publish through BroadcastChannel as a second delivery path.
+  // The receiver de-duplicates callback IDs if both paths arrive.
+  if (typeof BroadcastChannel !== "undefined") {
     try {
       const channel = new BroadcastChannel(OAUTH_CHANNEL_NAME);
       channel.postMessage(payload);
       channel.close();
-      delivered = true;
+      deliveredToChannel = true;
     } catch {}
   }
 
+  const delivered = deliveredToOpener || deliveredToChannel;
   if (rootEl) {
     rootEl.textContent = "";
     const wrapper = document.createElement("div");
@@ -177,11 +164,8 @@ export function runLightweightOAuthPopupCallback(rootEl: HTMLElement | null): bo
     btn.style.cssText =
       "width:100%;padding:10px 14px;border-radius:10px;border:none;background:#B7F36B;color:#080908;font-size:13px;font-weight:700;cursor:pointer;";
     btn.addEventListener("click", () => {
-      try {
-        window.close();
-      } catch {}
+      try { window.close(); } catch {}
     });
-
     card.appendChild(title);
     card.appendChild(desc);
     card.appendChild(btn);
@@ -189,14 +173,9 @@ export function runLightweightOAuthPopupCallback(rootEl: HTMLElement | null): bo
     rootEl.appendChild(wrapper);
   }
 
-  try {
-    window.close();
-  } catch {}
+  try { window.close(); } catch {}
   setTimeout(() => {
-    try {
-      if (!window.closed) window.close();
-    } catch {}
+    try { if (!window.closed) window.close(); } catch {}
   }, 150);
-
   return true;
 }
