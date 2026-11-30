@@ -42,14 +42,24 @@ export interface OCROptions {
  * and gracefully falls back to Server Vision OCR if client web workers are restricted.
  */
 class OCRWorkerManager {
-  private workerPromise: Promise<any> | null = null;
-  private workerInstance: any = null;
+  private workerSlots: Array<{ instance: any | null; promise: Promise<any | null> | null; language: string }> = [];
   private isWorkerSupported: boolean = true;
   private initAttempted: boolean = false;
   private currentLanguage: string = "eng";
-  private currentProgressCallback: ((progress: number, status: string) => void) | null = null;
-  private queue: Array<() => Promise<void>> = [];
-  private isProcessingQueue = false;
+  private progressCallbacks: Array<((progress: number, status: string) => void) | null> = [];
+  private queue: Array<(workerSlotIndex: number) => Promise<void>> = [];
+  private activeWorkers = 0;
+
+  /**
+   * Two independent Tesseract workers remove the old single-worker bottleneck
+   * without spawning an unbounded number of memory-heavy WASM workers.
+   */
+  private getMaxWorkers(): number {
+    if (typeof navigator !== "undefined" && navigator.hardwareConcurrency) {
+      return navigator.hardwareConcurrency >= 4 ? 2 : 1;
+    }
+    return 1;
+  }
 
   public isSupported(): boolean {
     return this.isWorkerSupported;
@@ -59,100 +69,85 @@ class OCRWorkerManager {
     return this.currentLanguage;
   }
 
-  /**
-   * Set or switch OCR language (default 'eng', supports 'urd' for Urdu)
-   */
+  /** Set the language used by subsequent jobs; workers switch lazily when idle. */
   public async setLanguage(lang: string = "eng"): Promise<void> {
-    const targetLang = lang.trim().toLowerCase() || "eng";
-    if (this.currentLanguage === targetLang) return;
-
-    this.currentLanguage = targetLang;
-    if (this.workerInstance) {
-      try {
-        await this.workerInstance.loadLanguage(targetLang);
-        await this.workerInstance.initialize(targetLang);
-      } catch (err) {
-        console.warn(`[OCRWorkerManager] Language switch to ${targetLang} notice:`, err);
-        await this.terminate();
-      }
-    }
+    this.currentLanguage = lang.trim().toLowerCase() || "eng";
   }
 
-  /**
-   * Get or initialize the persistent Tesseract worker singleton
-   */
-  public async getWorker(targetLang: string = this.currentLanguage): Promise<any | null> {
-    if (this.workerInstance) {
-      if (this.currentLanguage !== targetLang) {
-        await this.setLanguage(targetLang);
-      }
-      return this.workerInstance;
-    }
-
+  private async getWorker(
+    slotIndex: number,
+    targetLang: string,
+    onProgress?: (progress: number, status: string) => void
+  ): Promise<any | null> {
     if (!this.isWorkerSupported || typeof window === "undefined" || typeof Worker === "undefined") {
       this.isWorkerSupported = false;
       return null;
     }
 
-    if (!this.workerPromise) {
+    let slot = this.workerSlots[slotIndex];
+    if (slot?.instance && slot.language === targetLang) return slot.instance;
+
+    if (slot?.instance) {
+      try {
+        await slot.instance.terminate();
+      } catch {}
+      slot.instance = null;
+      slot.promise = null;
+    }
+
+    if (!slot) {
+      slot = { instance: null, promise: null, language: targetLang };
+      this.workerSlots[slotIndex] = slot;
+    }
+
+    if (!slot.promise) {
+      slot.language = targetLang;
       this.initAttempted = true;
-      this.workerPromise = (async () => {
+      slot.promise = (async () => {
         try {
-          const worker = await createWorker(this.currentLanguage, 1, {
+          const worker = await createWorker(targetLang, 1, {
             logger: (m: any) => {
-              if (this.currentProgressCallback && m) {
-                const status = m.status || "processing";
-                const progress = typeof m.progress === "number" ? m.progress : 0;
-                if (status === "recognizing text") {
-                  this.currentProgressCallback(50 + Math.round(progress * 40), `Scanning characters (${Math.round(progress * 100)}%)...`);
-                } else if (status === "loading language traineddata") {
-                  this.currentProgressCallback(25 + Math.round(progress * 15), "Loading OCR language model...");
-                } else if (status === "initializing api") {
-                  this.currentProgressCallback(45, "Initializing Tesseract engine...");
-                }
+              if (!m || !onProgress) return;
+              const status = m.status || "processing";
+              const progress = typeof m.progress === "number" ? m.progress : 0;
+              if (status === "recognizing text") {
+                onProgress(50 + Math.round(progress * 40), \`Scanning characters (\${Math.round(progress * 100)}%)...\`);
+              } else if (status === "loading language traineddata") {
+                onProgress(25 + Math.round(progress * 15), "Loading OCR language model...");
+              } else if (status === "initializing api") {
+                onProgress(45, "Initializing Tesseract engine...");
               }
             },
             errorHandler: (e) => {
               console.warn("[OCRWorkerManager] Tesseract runtime notice:", e);
             },
           });
-          this.workerInstance = worker;
+          slot!.instance = worker;
           this.isWorkerSupported = true;
           return worker;
         } catch (err) {
-          // In sandboxed iframes or environments with CSP restrictions, web workers may be blocked.
-          // Gracefully fallback to Server Vision OCR without triggering an unhandled error alert.
-          console.warn("[OCRWorkerManager] Client Tesseract worker unavailable in this environment (using Server Vision OCR fallback).");
+          console.warn("[OCRWorkerManager] Client Tesseract worker unavailable; using server OCR fallback.", err);
+          slot!.instance = null;
+          slot!.promise = null;
           this.isWorkerSupported = false;
-          this.workerInstance = null;
-          this.workerPromise = null;
           return null;
         }
       })();
     }
 
-    return this.workerPromise;
+    return slot.promise;
   }
 
-  /**
-   * Pre-warm the persistent OCR worker in the background on app launch (if supported)
-   */
+  /** Pre-warm one worker so the first screenshot does not pay initialization cost. */
   public preloadWorker(): void {
-    if (typeof window === "undefined" || typeof Worker === "undefined" || !this.isWorkerSupported) {
-      return;
-    }
-
-    if (!this.initAttempted && !this.workerPromise && !this.workerInstance) {
-      this.getWorker().catch(() => {
+    if (typeof window === "undefined" || typeof Worker === "undefined" || !this.isWorkerSupported) return;
+    if (!this.initAttempted && !this.workerSlots[0]?.promise && !this.workerSlots[0]?.instance) {
+      this.getWorker(0, this.currentLanguage).catch(() => {
         this.isWorkerSupported = false;
       });
     }
   }
 
-  /**
-   * Run OCR recognition with concurrency mutex
-   * If client worker is unavailable, automatically routes to Server Vision OCR.
-   */
   public async recognize(
     imageSource: string | File | Blob,
     onProgress?: (progress: number, status: string) => void,
@@ -162,9 +157,9 @@ class OCRWorkerManager {
     const requestedLang = options?.lang || this.currentLanguage;
 
     return new Promise<OCRResult>((resolve) => {
-      const task = async () => {
+      const task = async (workerSlotIndex: number) => {
+        this.progressCallbacks[workerSlotIndex] = onProgress || null;
         try {
-          this.currentProgressCallback = onProgress || null;
           if (onProgress) onProgress(10, "Optimizing image contrast & sharpness for OCR...");
 
           let processedImage = imageSource;
@@ -177,35 +172,30 @@ class OCRWorkerManager {
           }
 
           if (onProgress) onProgress(30, "Checking OCR Engine availability...");
-          const worker = await this.getWorker(requestedLang);
+          const worker = await this.getWorker(workerSlotIndex, requestedLang, onProgress);
 
           if (!worker) {
-            // Client worker unavailable in this iframe sandbox -> Fallback to Server Vision OCR
             if (onProgress) onProgress(50, "Scanning with Server Vision OCR...");
             try {
               const base64Payload = await toBase64String(processedImage);
-              const serverResult = await extractTextServerOCR(base64Payload);
-              resolve(serverResult);
-              return;
+              resolve(await extractTextServerOCR(base64Payload));
             } catch {
               resolve(this.createEmptyFallbackResult());
-              return;
             }
+            return;
           }
 
           if (onProgress) onProgress(60, "Scanning text on image...");
           const ret = await worker.recognize(processedImage);
-
           if (onProgress) onProgress(90, "Extracting structured entities & formatting...");
+
           const rawText = ret.data?.text || "";
           const cleanText = rawText.trim();
           const confidence = Math.round(ret.data?.confidence || 0);
           const isLowConfidence = confidence < 65 && cleanText.length > 0;
-
-          const lines = cleanText.split("\n").filter((l: string) => l.trim().length > 0);
-          const words = cleanText.split(/\s+/).filter((w: string) => w.trim().length > 0);
+          const lines = cleanText.split("\n").filter((line: string) => line.trim().length > 0);
+          const words = cleanText.split(/\s+/).filter((word: string) => word.trim().length > 0);
           const entities = extractStructuredEntitiesFromText(cleanText);
-          const hasUrduOrArabic = hasUrduOrArabicScript(cleanText);
 
           resolve({
             success: true,
@@ -217,23 +207,27 @@ class OCRWorkerManager {
             words,
             provider: "Tesseract.js (Enhanced Preprocessed)",
             entities,
-            hasUrduOrArabic,
+            hasUrduOrArabic: hasUrduOrArabicScript(cleanText),
           });
         } catch (err: any) {
-          console.warn("[OCRWorkerManager] Client recognize notice, using fallback:", err?.message || err);
-          this.workerInstance = null;
-          this.workerPromise = null;
+          console.warn("[OCRWorkerManager] Client OCR notice; trying server fallback:", err?.message || err);
+          const slot = this.workerSlots[workerSlotIndex];
+          if (slot?.instance) {
+            try {
+              await slot.instance.terminate();
+            } catch {}
+            slot.instance = null;
+            slot.promise = null;
+          }
 
-          // Attempt server fallback
           try {
             const base64Payload = await toBase64String(imageSource);
-            const serverResult = await extractTextServerOCR(base64Payload);
-            resolve(serverResult);
+            resolve(await extractTextServerOCR(base64Payload));
           } catch {
             resolve(this.createEmptyFallbackResult());
           }
         } finally {
-          this.currentProgressCallback = null;
+          this.progressCallbacks[workerSlotIndex] = null;
         }
       };
 
@@ -263,35 +257,39 @@ class OCRWorkerManager {
     };
   }
 
-  private async processQueue(): Promise<void> {
-    if (this.isProcessingQueue || this.queue.length === 0) return;
-    this.isProcessingQueue = true;
-
-    while (this.queue.length > 0) {
-      const nextTask = this.queue.shift();
-      if (nextTask) {
+  /** Run a bounded number of independent workers; each worker consumes one task at a time. */
+  private processQueue(): void {
+    const maxWorkers = this.getMaxWorkers();
+    while (this.activeWorkers < maxWorkers && this.queue.length > 0) {
+      const workerSlotIndex = this.activeWorkers;
+      this.activeWorkers++;
+      void (async () => {
         try {
-          await nextTask();
-        } catch (e) {
-          console.warn("[OCRWorkerManager] Queue task execution notice:", e);
+          while (this.queue.length > 0) {
+            const nextTask = this.queue.shift();
+            if (!nextTask) break;
+            await nextTask(workerSlotIndex);
+          }
+        } finally {
+          this.activeWorkers--;
+          if (this.queue.length > 0) this.processQueue();
         }
-      }
+      })();
     }
-
-    this.isProcessingQueue = false;
   }
 
   public async terminate(): Promise<void> {
-    if (this.workerInstance) {
-      try {
-        await this.workerInstance.terminate();
-      } catch {}
-      this.workerInstance = null;
-      this.workerPromise = null;
-    }
+    const slots = this.workerSlots;
+    this.workerSlots = [];
+    await Promise.all(slots.map(async (slot) => {
+      if (slot.instance) {
+        try {
+          await slot.instance.terminate();
+        } catch {}
+      }
+    }));
   }
 }
-
 export const ocrWorkerManager = new OCRWorkerManager();
 
 /**
