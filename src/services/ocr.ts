@@ -107,15 +107,16 @@ class OCRWorkerManager {
         try {
           const worker = await createWorker(targetLang, 1, {
             logger: (m: any) => {
-              if (!m || !onProgress) return;
+              const progressCallback = this.progressCallbacks[slotIndex];
+              if (!m || !progressCallback) return;
               const status = m.status || "processing";
               const progress = typeof m.progress === "number" ? m.progress : 0;
               if (status === "recognizing text") {
-                onProgress(50 + Math.round(progress * 40), \`Scanning characters (\${Math.round(progress * 100)}%)...\`);
+                progressCallback(50 + Math.round(progress * 40), `Scanning characters (${Math.round(progress * 100)}%)...`);
               } else if (status === "loading language traineddata") {
-                onProgress(25 + Math.round(progress * 15), "Loading OCR language model...");
+                progressCallback(25 + Math.round(progress * 15), "Loading OCR language model...");
               } else if (status === "initializing api") {
-                onProgress(45, "Initializing Tesseract engine...");
+                progressCallback(45, "Initializing Tesseract engine...");
               }
             },
             errorHandler: (e) => {
