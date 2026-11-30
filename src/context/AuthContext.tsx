@@ -991,7 +991,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         // Use a same-tab redirect. The PKCE verifier remains in this origin's
         // storage, and AuthProvider exchanges the returned ?code= on app load.
-        const redirectTo = new URL("/", window.location.origin).toString();
+        const redirectTo = new URL("/auth/callback", window.location.origin).toString();
         const { data, error } = await supabase.auth.signInWithOAuth({
           provider: "google",
           options: {
