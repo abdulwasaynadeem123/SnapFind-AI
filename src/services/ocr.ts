@@ -48,7 +48,7 @@ class OCRWorkerManager {
   private currentLanguage: string = "eng";
   private progressCallbacks: Array<((progress: number, status: string) => void) | null> = [];
   private queue: Array<(workerSlotIndex: number) => Promise<void>> = [];
-  private activeWorkers = 0;
+  private activeWorkerSlots = new Set<number>();
 
   /**
    * Two independent Tesseract workers remove the old single-worker bottleneck
@@ -129,7 +129,6 @@ class OCRWorkerManager {
           console.warn("[OCRWorkerManager] Client Tesseract worker unavailable; using server OCR fallback.", err);
           slot!.instance = null;
           slot!.promise = null;
-          this.isWorkerSupported = false;
           return null;
         }
       })();
@@ -260,9 +259,10 @@ class OCRWorkerManager {
   /** Run a bounded number of independent workers; each worker consumes one task at a time. */
   private processQueue(): void {
     const maxWorkers = this.getMaxWorkers();
-    while (this.activeWorkers < maxWorkers && this.queue.length > 0) {
-      const workerSlotIndex = this.activeWorkers;
-      this.activeWorkers++;
+    while (this.activeWorkerSlots.size < maxWorkers && this.queue.length > 0) {
+      let workerSlotIndex = 0;
+      while (this.activeWorkerSlots.has(workerSlotIndex)) workerSlotIndex++;
+      this.activeWorkerSlots.add(workerSlotIndex);
       void (async () => {
         try {
           while (this.queue.length > 0) {
@@ -271,7 +271,7 @@ class OCRWorkerManager {
             await nextTask(workerSlotIndex);
           }
         } finally {
-          this.activeWorkers--;
+          this.activeWorkerSlots.delete(workerSlotIndex);
           if (this.queue.length > 0) this.processQueue();
         }
       })();
