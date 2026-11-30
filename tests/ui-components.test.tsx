@@ -83,7 +83,7 @@ describe("UI Components Integrity, Navigation, Pagination & Branding", () => {
     expect(container.textContent).not.toMatch(/Supabase|Vercel|Gemini|Paddle/i);
   });
 
-  it("paginates large screenshot galleries cleanly at 12 items per page", () => {
+  it("paginates large screenshot galleries cleanly at 12 items per page", async () => {
     const items: ScreenshotItem[] = Array.from({ length: 30 }, (_, idx) => ({
       id: `gallery-${idx + 1}`,
       imageUrl: "data:image/png;base64,iVBORw0KGgo=",
@@ -110,13 +110,14 @@ describe("UI Components Integrity, Navigation, Pagination & Branding", () => {
       />
     );
 
-    // Page 1 shows 12 items and PaginationControls switches to page 2
-    expect(screen.getByText("Screenshot Item 1")).toBeInTheDocument();
+    // Motion/layout work can settle after the initial React render.
+    // Wait for the first page to be committed before asserting pagination.
+    expect(await screen.findByText("Screenshot Item 1")).toBeInTheDocument();
     expect(screen.queryByText("Screenshot Item 15")).not.toBeInTheDocument();
 
     const page2Btn = container.querySelector('button[aria-label="Page 2"]') || screen.getByRole("button", { name: /^2$/ });
     fireEvent.click(page2Btn);
-    expect(screen.getByText("Screenshot Item 15")).toBeInTheDocument();
+    expect(await screen.findByText("Screenshot Item 15")).toBeInTheDocument();
   });
 
   it("renders PricingPageView with canonical PKR 0 / 249 / 1,999 / 5,999 tiers and zero third-party infra leakage", () => {
