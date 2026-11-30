@@ -392,7 +392,7 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
         user_metadata: { full_name: "Abdul Wasay" },
       },
     };
-    window.history.replaceState({}, "", "/?code=pkce-verified-code");
+    window.history.replaceState({}, "", "/auth/callback?code=pkce-verified-code");
     let resolveSlowExchange!: (val: any) => void;
     mockExchangeCodeForSession.mockImplementation(
       () => new Promise((resolve) => { resolveSlowExchange = resolve; })
