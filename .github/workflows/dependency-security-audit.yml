@@ -9,7 +9,6 @@ on:
   schedule:
     - cron: "17 5 * * 1"
 
-# Auditing dependencies must never grant this workflow permission to push changes to main.
 permissions:
   contents: read
 
@@ -26,15 +25,10 @@ jobs:
           node-version: 22
           cache: npm
 
-      # The repository lockfile is currently out of sync with package.json.
-      # Regenerate it in the runner so the audit can run and expose a replacement artifact.
-      - name: Regenerate lockfile from package manifest
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-
-      - name: Install exact generated lockfile dependencies without lifecycle scripts
+      - name: Install exact lockfile dependencies without lifecycle scripts
         run: npm ci --ignore-scripts
 
-      - name: Generate dependency vulnerability report
+      - name: Check dependency vulnerabilities
         shell: bash
         run: |
           npm audit --json > npm-audit.json || true
@@ -49,25 +43,20 @@ jobs:
               severity: item.severity,
               isDirect: item.isDirect,
               range: item.range,
-              fixAvailable: item.fixAvailable,
-              via: item.via.map(v => typeof v === 'string' ? v : {
-                name: v.name, title: v.title, url: v.url, range: v.range
-              })
+              fixAvailable: item.fixAvailable
             }));
           }
           if ((meta.critical || 0) > 0 || (meta.high || 0) > 0) {
-            console.error('High or critical dependency vulnerabilities require a reviewed remediation.');
+            console.error('High or critical dependency vulnerabilities remain.');
             process.exitCode = 1;
           }
           NODE
 
-      - name: Upload audit report and regenerated lockfile
+      - name: Upload audit report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: snapfind-npm-audit-and-lockfile
-          path: |
-            npm-audit.json
-            package-lock.json
+          name: snapfind-dependency-audit
+          path: npm-audit.json
           if-no-files-found: warn
           retention-days: 14
