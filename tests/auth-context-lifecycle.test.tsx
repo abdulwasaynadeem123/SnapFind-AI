@@ -233,7 +233,7 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
     await act(async () => { result = await latestCtx.signInWithGoogle(); });
     expect(mockSignInWithOAuth).toHaveBeenCalledWith(expect.objectContaining({
       provider: "google",
-      options: expect.objectContaining({ skipBrowserRedirect: true, redirectTo: `${window.location.origin}/` }),
+      options: expect.objectContaining({ skipBrowserRedirect: true, redirectTo: `${window.location.origin}/auth/callback` }),
     }));
     expect(result).toEqual({ redirecting: true });
   });
