@@ -935,7 +935,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (data?.session?.user) {
       setSession(data.session);
       setSupabaseUser(data.session.user);
-      await syncProfile(data.session.user);
+      try {
+        await syncProfile(data.session.user);
+      } catch (profileError) {
+        // Auth signup has already succeeded. A temporary entitlement/profile API
+        // failure must not be shown as a failed account creation; the auth-state
+        // listener will retry profile synchronization after the session settles.
+        console.warn("[AuthContext] Signup succeeded but profile sync will retry:", profileError);
+      }
       SyncEngine.setCurrentUserId(data.session.user.id);
       NotificationService.notifyNewLogin({ email: cleanEmail, platform: "Email / Web" });
     }

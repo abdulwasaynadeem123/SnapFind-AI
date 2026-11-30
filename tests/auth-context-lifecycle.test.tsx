@@ -11,6 +11,9 @@ const mockSignOut = vi.fn();
 const mockSignInWithOAuth = vi.fn();
 const mockSetSession = vi.fn();
 const mockRefreshSession = vi.fn();
+const mockSignUp = vi.fn();
+const mockSignInWithPassword = vi.fn();
+const mockSyncEntitlementsFromServer = vi.fn();
 
 vi.mock("../src/services/supabase", () => ({
   isSupabaseConfigured: true,
@@ -25,7 +28,8 @@ vi.mock("../src/services/supabase", () => ({
       signInWithOAuth: (...args: any[]) => mockSignInWithOAuth(...args),
       setSession: (...args: any[]) => mockSetSession(...args),
       refreshSession: (...args: any[]) => mockRefreshSession(...args),
-      signInWithPassword: vi.fn().mockResolvedValue({ error: null }),
+      signInWithPassword: (...args: any[]) => mockSignInWithPassword(...args),
+      signUp: (...args: any[]) => mockSignUp(...args),
     },
     from: (table: string) => ({
       upsert: async (payload: Record<string, any>) => {
@@ -49,14 +53,7 @@ vi.mock("../src/services/billing/SubscriptionManager", () => ({
       features: { maxIndexedScreenshots: 250, maxAIScansPerMonth: 250, maxStorageMB: 1000 },
     }),
     subscribe: () => () => {},
-    syncEntitlementsFromServer: vi.fn().mockResolvedValue({
-      userId: "user-abc",
-      plan: "free",
-      tier: "Free",
-      isPro: false,
-      isFounder: false,
-      features: { maxIndexedScreenshots: 250, maxAIScansPerMonth: 250, maxStorageMB: 1000 },
-    }),
+    syncEntitlementsFromServer: (...args: any[]) => mockSyncEntitlementsFromServer(...args),
     resetToFree: vi.fn(),
   },
 }));
@@ -108,6 +105,16 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
       data: { subscription: { unsubscribe: vi.fn() } },
     });
     mockSignOut.mockResolvedValue({ error: null });
+    mockSignInWithPassword.mockResolvedValue({ data: { user: null, session: null }, error: null });
+    mockSignUp.mockResolvedValue({ data: { user: null, session: null }, error: null });
+    mockSyncEntitlementsFromServer.mockResolvedValue({
+      userId: "user-abc",
+      plan: "free",
+      tier: "Free",
+      isPro: false,
+      isFounder: false,
+      features: { maxIndexedScreenshots: 250, maxAIScansPerMonth: 250, maxStorageMB: 1000 },
+    });
   });
 
   afterEach(() => {
@@ -167,6 +174,36 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
       expect(payload.name).toBe("Alice");
       expect(payload).not.toHaveProperty("username");
     }
+  });
+
+  it("keeps email signup successful when post-signup profile synchronization temporarily fails", async () => {
+    const newUser = {
+      id: "new-user-123",
+      email: "new-user@example.com",
+      created_at: "2026-11-30T00:00:00Z",
+      email_confirmed_at: "2026-11-30T00:01:00Z",
+      app_metadata: { provider: "email" },
+      user_metadata: { full_name: "New User" },
+    };
+    mockGetSession.mockResolvedValue({ data: { session: null } });
+    mockSignUp.mockResolvedValue({
+      data: { user: newUser, session: { access_token: "signup-token", user: newUser } },
+      error: null,
+    });
+    mockSyncEntitlementsFromServer.mockRejectedValueOnce(new Error("Temporary entitlement API failure"));
+
+    let latestCtx!: ReturnType<typeof useAuth>;
+    render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+
+    let result!: { error?: string; message?: string };
+    await act(async () => {
+      result = await latestCtx.signUpWithEmail("new-user@example.com", "StrongPass123", "New User");
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.message).toBe("Account created successfully.");
+    expect(mockSignUp).toHaveBeenCalledTimes(1);
   });
 
   it("omits username on updateName/updateProfilePicture and resets user to null on deleteAccount", async () => {
