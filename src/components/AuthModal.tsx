@@ -303,7 +303,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       if (!isMountedRef.current) return;
       if (res?.error) {
         setErrorMsg(res.error);
-      } else if (!res?.cancelled) {
+      } else if (!res?.cancelled && !res?.redirecting) {
         addToast?.({
           title: "Signed In",
           description: "Welcome to SnapFind AI.",
