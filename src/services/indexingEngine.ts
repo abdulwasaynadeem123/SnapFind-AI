@@ -382,10 +382,11 @@ class IncrementalIndexingEngine {
         percent: 5,
       });
     }
-    await yieldToMainThread(10);
+    await yieldToMainThread(0);
 
-    // Incremental classification
-    for (const item of candidates) {
+    // Incremental classification; yield periodically for very large galleries.
+    for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
+      const item = candidates[candidateIndex];
       const isAlreadyIndexed = indexedIds.has(item.id);
       const itemModifiedMs = parseTimestampMillis(item.date_modified || item.dateModified);
 
@@ -395,6 +396,10 @@ class IncrementalIndexingEngine {
         modifiedCandidates.push(item);
       } else {
         skippedCount++;
+      }
+
+      if ((candidateIndex + 1) % 512 === 0) {
+        await yieldToMainThread(0);
       }
     }
 
@@ -450,6 +455,10 @@ class IncrementalIndexingEngine {
     existingScreenshots.forEach((item) => updatedScreenshotsMap.set(item.id, item));
 
     for (let i = startIndex; i < totalToProcess; i++) {
+      if ((i - startIndex) % 4 === 0) {
+        await yieldToMainThread(0);
+      }
+
       if (this.isPaused) {
         this.isScanning = false;
         this.savePersistedState({
@@ -514,8 +523,6 @@ class IncrementalIndexingEngine {
           percent: basePercent,
         });
       }
-      await yieldToMainThread(10);
-
       const base64Data = await this.imageToBase64(candidate);
 
       // Compute SHA-256 hash & Perceptual Hash (dHash)
@@ -563,7 +570,6 @@ class IncrementalIndexingEngine {
             percent: basePercent + 5,
           });
         }
-        await yieldToMainThread(10);
         continue; // Skip already indexed screenshots
       }
 
@@ -608,8 +614,6 @@ class IncrementalIndexingEngine {
           percent: basePercent + 3,
         });
       }
-      await yieldToMainThread(5);
-
       // Execute Consolidated AI Analysis and QR Decoding
       let ocrText = "";
       let qrData: any = null;
@@ -839,7 +843,9 @@ class IncrementalIndexingEngine {
         });
       }
 
-      await yieldToMainThread(15);
+      if ((i - startIndex + 1) % 4 === 0 || i === totalToProcess - 1) {
+        await yieldToMainThread(0);
+      }
     }
 
     // STEP 6: Completed
