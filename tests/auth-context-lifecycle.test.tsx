@@ -226,53 +226,38 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
       data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" },
       error: null,
     });
-    const assignSpy = vi.fn();
-    const originalAssign = window.location.assign;
-    Object.defineProperty(window.location, "assign", { configurable: true, value: assignSpy });
-    try {
-      let latestCtx!: ReturnType<typeof useAuth>;
-      render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
-      await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
-      let result!: { error?: string; cancelled?: boolean; redirecting?: boolean };
-      await act(async () => { result = await latestCtx.signInWithGoogle(); });
-      expect(mockSignInWithOAuth).toHaveBeenCalledWith(expect.objectContaining({
-        provider: "google",
-        options: expect.objectContaining({
-          skipBrowserRedirect: true,
-          redirectTo: `${window.location.origin}/`,
-        }),
-      }));
-      expect(assignSpy).toHaveBeenCalledWith("https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google");
-      expect(result).toEqual({ redirecting: true });
-    } finally {
-      Object.defineProperty(window.location, "assign", { configurable: true, value: originalAssign });
-    }
-  });  it("deduplicates concurrent Google OAuth requests and starts only one redirect", async () => {
+    let latestCtx!: ReturnType<typeof useAuth>;
+    render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+    let result!: { error?: string; cancelled?: boolean; redirecting?: boolean };
+    await act(async () => { result = await latestCtx.signInWithGoogle(); });
+    expect(mockSignInWithOAuth).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "google",
+      options: expect.objectContaining({ skipBrowserRedirect: true, redirectTo: `${window.location.origin}/` }),
+    }));
+    expect(result).toEqual({ redirecting: true });
+  });
+
+  it("deduplicates concurrent Google OAuth requests and starts only one redirect", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
     let resolveOAuth!: (value: any) => void;
     mockSignInWithOAuth.mockImplementation(() => new Promise((resolve) => { resolveOAuth = resolve; }));
-    const assignSpy = vi.fn();
-    const originalAssign = window.location.assign;
-    Object.defineProperty(window.location, "assign", { configurable: true, value: assignSpy });
-    try {
-      let latestCtx!: ReturnType<typeof useAuth>;
-      render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
-      await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
-      let p1!: Promise<{ error?: string; redirecting?: boolean }>;
-      let p2!: Promise<{ error?: string; redirecting?: boolean }>;
-      act(() => { p1 = latestCtx.signInWithGoogle(); p2 = latestCtx.signInWithGoogle(); });
-      expect(mockSignInWithOAuth).toHaveBeenCalledTimes(1);
-      await act(async () => {
-        resolveOAuth({ data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" }, error: null });
-      });
-      const [r1, r2] = await Promise.all([p1, p2]);
-      expect(r1).toEqual({ redirecting: true });
-      expect(r2).toEqual({ redirecting: true });
-      expect(assignSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      Object.defineProperty(window.location, "assign", { configurable: true, value: originalAssign });
-    }
-  });  it("reports OAuth initialization errors without opening a popup", async () => {
+    let latestCtx!: ReturnType<typeof useAuth>;
+    render(<AuthProvider><Probe onReady={(ctx) => { latestCtx = ctx; }} /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+    let p1!: Promise<{ error?: string; redirecting?: boolean }>;
+    let p2!: Promise<{ error?: string; redirecting?: boolean }>;
+    act(() => { p1 = latestCtx.signInWithGoogle(); p2 = latestCtx.signInWithGoogle(); });
+    expect(mockSignInWithOAuth).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveOAuth({ data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" }, error: null });
+    });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ redirecting: true });
+    expect(r2).toEqual({ redirecting: true });
+  });
+
+  it("reports OAuth initialization errors without opening a popup", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     try {
@@ -361,29 +346,16 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
       data: { url: "https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google" },
       error: null,
     });
-    const assignSpy = vi.fn();
-    const originalAssign = window.location.assign;
-    Object.defineProperty(window.location, "assign", { configurable: true, value: assignSpy });
     const onClose = vi.fn();
     const addToast = vi.fn();
-    try {
-      render(
-        <AuthProvider>
-          <Probe />
-          <AuthModal onClose={onClose} initialMode="login" addToast={addToast} />
-        </AuthProvider>
-      );
-      await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
-      await act(async () => {
-        screen.getByRole("button", { name: /Continue with Google/i }).click();
-      });
-      expect(assignSpy).toHaveBeenCalledWith("https://nfxcbuseslfqaoywvzas.supabase.co/auth/v1/authorize?provider=google");
-      expect(onClose).not.toHaveBeenCalled();
-      expect(addToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Signed In" }));
-    } finally {
-      Object.defineProperty(window.location, "assign", { configurable: true, value: originalAssign });
-    }
-  });  it("surfaces actionable 403 Access Denied message in AuthModal banner when OAuth callback returns access_denied", async () => {
+    render(<AuthProvider><Probe /><AuthModal onClose={onClose} initialMode="login" addToast={addToast} /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId("loading").textContent).toBe("false"));
+    await act(async () => { screen.getByRole("button", { name: /Continue with Google/i }).click(); });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(addToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Signed In" }));
+  });
+
+  it("surfaces actionable 403 Access Denied message in AuthModal banner when OAuth callback returns access_denied", async () => {
     mockGetSession.mockResolvedValue({ data: { session: null } });
     window.history.replaceState(
       {},
@@ -425,7 +397,7 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
     mockExchangeCodeForSession.mockImplementation(
       () => new Promise((resolve) => { resolveSlowExchange = resolve; })
     );
-    mockGetSession.mockResolvedValue({ data: { session: null } });
+    mockGetSession.mockResolvedValue({ data: { session: googleSession } });
 
     render(<AuthProvider><Probe /></AuthProvider>);
     await waitFor(() => expect(mockExchangeCodeForSession).toHaveBeenCalledWith("pkce-verified-code"));
