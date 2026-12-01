@@ -115,23 +115,77 @@ function createRateLimiter(options: {
   message?: string;
   name: string;
 }) {
-  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     const clientIp = req.ip || req.socket?.remoteAddress || "127.0.0.1";
     const authHeader = req.headers.authorization;
     const tokenHash = authHeader?.startsWith("Bearer ")
       ? crypto.createHash("sha256").update(authHeader).digest("hex").slice(0, 16)
       : "";
 
-    // Enforce both a client-IP ceiling and a per-session ceiling. This makes token
-    // rotation less useful as a rate-limit bypass. These buckets are process-local;
-    // use an edge/shared store for strict cross-instance limits.
-    const ipAllowed = checkRateLimit(`${options.name}:ip:${clientIp}`, options.max * 4, options.windowMs);
-    const tokenAllowed = !tokenHash || checkRateLimit(`${options.name}:token:${tokenHash}`, options.max, options.windowMs);
-    const allowed = ipAllowed && tokenAllowed;
-    if (!allowed) {
-      const retryAfterSec = Math.ceil(options.windowMs / 1000);
+    // Hash identifiers before storing them. Raw IP addresses and bearer tokens
+    // are never written to the shared rate-limit table.
+    const hashBucket = (value: string) =>
+      crypto.createHash("sha256").update(value).digest("hex");
+    const buckets = [
+      { key: hashBucket(`${options.name}:ip:${clientIp}`), max: options.max * 4 },
+      ...(tokenHash
+        ? [{ key: hashBucket(`${options.name}:token:${tokenHash}`), max: options.max }]
+        : []),
+    ];
+
+    let retryAfterMs = 0;
+    if (supabaseServer && hasSupabaseServiceRole) {
+      try {
+        const checks = await Promise.all(buckets.map(async (bucket) => {
+          const { data, error } = await supabaseServer!.rpc("consume_snapfind_rate_limit", {
+            p_bucket_key: bucket.key,
+            p_max_requests: bucket.max,
+            p_window_ms: options.windowMs,
+          });
+          if (error) throw error;
+          const result = data as { allowed?: boolean; retry_after_ms?: number } | null;
+          if (!result || typeof result.allowed !== "boolean") {
+            throw new Error("Shared rate-limit RPC returned an invalid response");
+          }
+          return result;
+        }));
+        const denied = checks.filter((result) => !result.allowed);
+        if (denied.length) {
+          retryAfterMs = Math.max(...denied.map((result) => Number(result.retry_after_ms) || options.windowMs));
+        }
+      } catch (error: any) {
+        console.error("[Security:RateLimit] Shared limiter unavailable:", error?.message || error);
+        // Do not silently downgrade production to per-instance memory limits.
+        if (process.env.NODE_ENV === "production") {
+          return res.status(503).json({
+            success: false,
+            error: "Security rate limiter is temporarily unavailable. Please retry shortly.",
+          });
+        }
+        // Local development can continue with an explicitly local-only fallback.
+        const localAllowed = buckets.every((bucket) =>
+          checkRateLimit(`${options.name}:${bucket.key}`, bucket.max, options.windowMs)
+        );
+        if (!localAllowed) retryAfterMs = options.windowMs;
+      }
+    } else {
+      if (process.env.NODE_ENV === "production") {
+        console.error("[Security:RateLimit] Missing server-only Supabase credentials.");
+        return res.status(503).json({
+          success: false,
+          error: "Security rate limiter is not configured. Please retry later.",
+        });
+      }
+      const localAllowed = buckets.every((bucket) =>
+        checkRateLimit(`${options.name}:${bucket.key}`, bucket.max, options.windowMs)
+      );
+      if (!localAllowed) retryAfterMs = options.windowMs;
+    }
+
+    if (retryAfterMs > 0) {
+      const retryAfterSec = Math.max(1, Math.ceil(retryAfterMs / 1000));
       res.setHeader("Retry-After", retryAfterSec.toString());
-      console.warn(`[Security:RateLimit] ${options.name} limit exceeded by ${clientIp}`);
+      console.warn(`[Security:RateLimit] ${options.name} limit exceeded.`);
       return res.status(429).json({
         success: false,
         error: options.message || "Too many requests. Please slow down and try again shortly.",
