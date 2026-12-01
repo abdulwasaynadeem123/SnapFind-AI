@@ -5625,9 +5625,22 @@ app.post("/api/account/delete", billingRateLimiter, async (req, res) => {
       return res.status(502).json({ success: false, error: "Deletion was submitted but could not be independently verified." });
     }
 
+    // Remove all user-owned in-memory records and persist the cleaned state so
+    // deleted account data cannot reappear after a server restart.
     serverEntitlements.delete(uid);
     serverUsageStore.delete(`usr_${uid}`);
     serverGameProfiles.delete(uid);
+
+    for (const [id, subscription] of serverSubscriptions.entries()) {
+      if (subscription.userId === uid || subscription.user_id === uid) serverSubscriptions.delete(id);
+    }
+    for (const [id, payment] of serverPayments.entries()) {
+      if (payment.userId === uid || payment.user_id === uid) serverPayments.delete(id);
+    }
+    for (let i = serverSubscriptionEvents.length - 1; i >= 0; i--) {
+      const event = serverSubscriptionEvents[i] as any;
+      if (event.userId === uid || event.user_id === uid) serverSubscriptionEvents.splice(i, 1);
+    }
     for (const [nid, notif] of serverNotifications.entries()) {
       if (notif.user_id === uid || notif.userId === uid) serverNotifications.delete(nid);
     }
@@ -5638,6 +5651,16 @@ app.post("/api/account/delete", billingRateLimiter, async (req, res) => {
       const feedback = serverFeedbackList[i] as any;
       if (feedback.user_id === uid || feedback.userId === uid) serverFeedbackList.splice(i, 1);
     }
+    for (let i = serverGameScores.length - 1; i >= 0; i--) {
+      if (serverGameScores[i].userId === uid) serverGameScores.splice(i, 1);
+    }
+
+    // Keep cached aggregate counters consistent with the remaining users.
+    serverFounderCounter = Array.from(serverEntitlements.values()).filter((ent: any) => Boolean(ent?.isFounder)).length;
+
+    saveBillingStateToDisk();
+    saveGameState();
+    saveFeedbackState();
 
     return res.status(200).json({ success: true, deleted: true, message: "Account and all linked database records were permanently deleted." });
   } catch (err: any) {
