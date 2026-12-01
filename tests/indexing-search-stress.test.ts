@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { processingQueue } from "../src/services/processingQueue";
 import { searchEngine } from "../src/services/searchEngine";
 import { SubscriptionManager } from "../src/services/billing/SubscriptionManager";
+import { indexingEngine } from "../src/services/indexingEngine";
 import { ScreenshotItem } from "../src/types";
 
 describe("Automatic Indexing Queue, Quota Resume & Large-Library Search Stress", () => {
@@ -86,6 +87,39 @@ describe("Automatic Indexing Queue, Quota Resume & Large-Library Search Stress",
     expect(updated).toBeDefined();
     expect(updated?.status).not.toBe("waiting_for_verification");
     expect(updated?.errorMessage).toBeUndefined();
+  });
+
+  it("benchmarks incremental gallery metadata scanning across 10,000 already-indexed screenshots", async () => {
+    const total = 10_000;
+    const scanTimestamp = "2026-11-30T00:00:00.000Z";
+    const indexedIds = Array.from({ length: total }, (_, i) => `bench-${i}`);
+
+    localStorage.setItem("snapfind_last_scan_timestamp", scanTimestamp);
+    localStorage.setItem("snapfind_indexed_image_ids", JSON.stringify(indexedIds));
+    (indexingEngine as any).cachedIndexedIds = null;
+    (indexingEngine as any).cachedLastScanTimestamp = null;
+
+    const candidates = indexedIds.map((id, i) => ({
+      id,
+      file_name: `screenshot-${i}.png`,
+      date_modified: "2026-01-01T00:00:00.000Z",
+      file_size: 128_000,
+    }));
+
+    const startedAt = performance.now();
+    const result = await indexingEngine.runIncrementalScan(candidates);
+    const elapsedMs = performance.now() - startedAt;
+    const imagesPerSecond = Math.round((total / Math.max(elapsedMs, 1)) * 1000);
+
+    console.info(
+      `[Indexing benchmark] ${total} existing gallery records classified in ${elapsedMs.toFixed(1)} ms (${imagesPerSecond.toLocaleString()} records/sec)`
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.totalScanned).toBe(total);
+    expect(result.skippedCount).toBe(total);
+    expect(result.newIndexed).toBe(0);
+    expect(elapsedMs).toBeLessThan(2_000);
   });
 
   it("runs FlexSearch once per query instead of once per screenshot", () => {
