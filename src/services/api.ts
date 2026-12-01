@@ -78,6 +78,8 @@ export async function analyzeScreenshotImage(
         deviceId,
         timestamp: new Date().toISOString(),
       }),
+      // A stalled AI request must never keep the screenshot import spinner running forever.
+      signal: AbortSignal.timeout(30_000),
     });
 
     if (!response.ok) {
