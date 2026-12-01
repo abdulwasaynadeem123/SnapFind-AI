@@ -643,6 +643,16 @@ app.post("/api/analyze-screenshot", aiRateLimiter, async (req, res) => {
     // Authoritative plan + persistent usage are loaded on every request (Vercel instances are ephemeral).
     const context = await resolveEffectiveUserContext(req);
     const { userKey, userId, deviceId, isAuthenticated } = context;
+
+    // Authenticated quota writes must use the server-only Supabase key. The
+    // public RPC is not executable by client roles.
+    if (isAuthenticated && (!hasSupabaseServiceRole || !supabaseServer)) {
+      return res.status(503).json({
+        success: false,
+        error: "Server-side usage storage is not configured. Please contact support.",
+      });
+    }
+
     const { entitlement: ent, dbClient } = await hydrateUsageEntitlement(req, userId);
     const usage = getOrInitServerUsage(userKey, userId, deviceId);
     if (isAuthenticated && dbClient) {
@@ -881,7 +891,7 @@ CRITICAL INSTRUCTIONS:
     // Record a completed analysis + indexed screenshot atomically in Supabase.
     if (response) {
       if (isAuthenticated && dbClient) {
-        const { data: saved, error: usageError } = await dbClient.rpc("record_snapfind_usage", {
+        const { data: saved, error: usageError } = await supabaseServer!.rpc("record_snapfind_usage", {
           p_user_id: userId,
           p_action: "analyze_screenshot",
           p_count: 1,
