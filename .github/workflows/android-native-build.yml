@@ -41,6 +41,9 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
 
+      - name: Build web assets
+        run: npm run build
+
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
