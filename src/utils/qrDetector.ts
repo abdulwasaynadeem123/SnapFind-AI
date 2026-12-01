@@ -100,6 +100,19 @@ export async function decodeQrFromImage(imageSource: string): Promise<DecodedQRR
   }
 
   return new Promise<DecodedQRResult>((resolve) => {
+    const fallbackResult: DecodedQRResult = {
+      hasQrCode: false,
+      qrCodeData: null,
+      qrCodeType: "OTHER",
+      qrUrl: null,
+    };
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: DecodedQRResult) => {
+      if (timeoutId !== undefined) clearTimeout(timeoutId);
+      resolve(result);
+    };
+    // QR decoding is optional metadata; it must not block screenshot indexing.
+    timeoutId = setTimeout(() => finish(fallbackResult), 15_000);
     try {
       const img = new Image();
       img.crossOrigin = "anonymous";
@@ -117,7 +130,7 @@ export async function decodeQrFromImage(imageSource: string): Promise<DecodedQRR
                 if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
                   const rawVal = barcodes[0].rawValue.trim();
                   const { type, url } = classifyQrPayload(rawVal);
-                  resolve({
+                  finish({
                     hasQrCode: true,
                     qrCodeData: rawVal,
                     qrCodeType: type,
@@ -135,7 +148,7 @@ export async function decodeQrFromImage(imageSource: string): Promise<DecodedQRR
           const canvas = document.createElement("canvas");
           const ctx = canvas.getContext("2d", { willReadFrequently: true });
           if (!ctx) {
-            resolve({ hasQrCode: false, qrCodeData: null, qrCodeType: "OTHER", qrUrl: null });
+            finish({ hasQrCode: false, qrCodeData: null, qrCodeType: "OTHER", qrUrl: null });
             return;
           }
 
@@ -165,7 +178,7 @@ export async function decodeQrFromImage(imageSource: string): Promise<DecodedQRR
 
           if (code && code.data && code.data.trim().length > 0) {
             const { type, url } = classifyQrPayload(code.data);
-            resolve({
+            finish({
               hasQrCode: true,
               qrCodeData: code.data,
               qrCodeType: type,
@@ -174,14 +187,14 @@ export async function decodeQrFromImage(imageSource: string): Promise<DecodedQRR
             return;
           }
 
-          resolve({
+          finish({
             hasQrCode: false,
             qrCodeData: null,
             qrCodeType: "OTHER",
             qrUrl: null,
           });
         } catch {
-          resolve({
+          finish({
             hasQrCode: false,
             qrCodeData: null,
             qrCodeType: "OTHER",
@@ -191,7 +204,7 @@ export async function decodeQrFromImage(imageSource: string): Promise<DecodedQRR
       };
 
       img.onerror = () => {
-        resolve({
+        finish({
           hasQrCode: false,
           qrCodeData: null,
           qrCodeType: "OTHER",
@@ -201,7 +214,7 @@ export async function decodeQrFromImage(imageSource: string): Promise<DecodedQRR
 
       img.src = imageSource;
     } catch {
-      resolve({
+      finish({
         hasQrCode: false,
         qrCodeData: null,
         qrCodeType: "OTHER",
