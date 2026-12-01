@@ -346,6 +346,8 @@ export async function extractTextServerOCR(
     const response = await fetch("/api/ocr", {
       method: "POST",
       body: formData, // Browser automatically sets Content-Type: multipart/form-data with boundary
+      // OCR provider/network stalls should fail back instead of hanging the importer.
+      signal: AbortSignal.timeout(25_000),
     });
 
     if (!response.ok) {
