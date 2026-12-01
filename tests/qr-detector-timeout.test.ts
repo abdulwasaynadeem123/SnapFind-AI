@@ -6,6 +6,7 @@ describe("QR decoding timeout", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("resolves with empty QR metadata when an image never finishes loading", async () => {
