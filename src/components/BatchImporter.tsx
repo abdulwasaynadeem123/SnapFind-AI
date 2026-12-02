@@ -30,6 +30,19 @@ import { PageHeroHeader } from "./PageHeroHeader";
 import { detectScreenshotPrivacy } from "../services/privacyDetector";
 import { decodeQrFromImage, extractWebsitesFromText } from "../utils/qrDetector";
 
+
+// Bound every asynchronous import stage so one stalled browser worker or network
+// request cannot leave the importer spinner running forever.
+function withImportTimeout<T>(operation: Promise<T>, timeoutMs: number, stage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    operation,
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${stage} timed out after ${Math.round(timeoutMs / 1000)} seconds`)), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer!));
+}
+
 interface BatchImporterProps {
   onAddScreenshots: (newItems: ScreenshotItem[]) => void;
   isDark: boolean;
@@ -191,9 +204,9 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
       }));
 
       try {
-        const base64 = await fileToBase64(file);
+        const base64 = await withImportTimeout(fileToBase64(file), 15_000, "Reading image file");
         if (cancelImportRef.current) break;
-        const fileHash = await computeImageSha256(file);
+        const fileHash = await withImportTimeout(computeImageSha256(file), 10_000, "Checking duplicate");
         if (cancelImportRef.current) break;
 
         // Absolute Content-Hash Duplicate Check BEFORE OCR or AI
@@ -229,12 +242,12 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
         }
 
         // Optimize image payload for OCR & Gemini processing
-        const optResult = await optimizeImageForPipeline(base64, {
+        const optResult = await withImportTimeout(optimizeImageForPipeline(base64, {
           maxDimension: 1600,
           quality: 0.88,
           thumbnailMax: 320,
           thumbnailQuality: 0.78,
-        });
+        }), 20_000, "Optimizing image");
         if (cancelImportRef.current) break;
         const optimizedBase64 = optResult.optimizedBase64 || base64;
         const thumbnailUri = optResult.thumbnailBase64 || base64;
@@ -244,7 +257,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
         let ocrText = "";
 
         try {
-          const res = await analyzeScreenshotImage(optimizedBase64, file.name, file.type || "image/png");
+          const res = await withImportTimeout(analyzeScreenshotImage(optimizedBase64, file.name, file.type || "image/png"), 40_000, "AI analysis");
           if (res.success && res.analysis) {
             analysis = res.analysis;
             ocrText = (analysis.fullText || "").trim();
@@ -258,7 +271,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
         // unsearchable generic "Screenshot image".
         if (!ocrText) {
           try {
-            const ocrRes = await extractTextServerOCR(optimizedBase64, file.name);
+            const ocrRes = await withImportTimeout(extractTextServerOCR(optimizedBase64, file.name), 35_000, "Server OCR");
             if (ocrRes.success && (ocrRes.ocrText || ocrRes.text)) {
               ocrText = (ocrRes.ocrText || ocrRes.text).trim();
             }
@@ -269,10 +282,10 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
 
         if (!ocrText) {
           try {
-            const localOcrRes = await extractTextClientOCR(optimizedBase64, undefined, {
+            const localOcrRes = await withImportTimeout(extractTextClientOCR(optimizedBase64, undefined, {
               lang: "eng",
               skipPreprocessing: false,
-            });
+            }), 35_000, "Browser OCR");
             if (localOcrRes.success && (localOcrRes.ocrText || localOcrRes.text)) {
               ocrText = (localOcrRes.ocrText || localOcrRes.text).trim();
             }
@@ -339,7 +352,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
         // QR Code Detection & URL / Website Extraction
         let qrResult = { hasQrCode: false, qrCodeData: null as string | null, qrCodeType: "OTHER" as any, qrUrl: null as string | null };
         try {
-          qrResult = await decodeQrFromImage(optimizedBase64);
+          qrResult = await withImportTimeout(decodeQrFromImage(optimizedBase64), 6_000, "QR detection");
         } catch (qrErr) {
           console.warn("[BatchImporter] QR detection error:", qrErr);
         }
