@@ -77,6 +77,8 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
   });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cancelImportRef = useRef(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
 
   const formatFileSize = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
@@ -158,6 +160,8 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
   const handleStartImportAndIndex = async () => {
     if (stagedFiles.length === 0 || progress.isProcessing) return;
 
+    cancelImportRef.current = false;
+    setCancelRequested(false);
     const total = stagedFiles.length;
     setProgress({
       isProcessing: true,
@@ -176,6 +180,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
     let successes = 0;
 
     for (let i = 0; i < total; i++) {
+      if (cancelImportRef.current) break;
       const staged = stagedFiles[i];
       const file = staged.file;
 
@@ -187,7 +192,9 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
 
       try {
         const base64 = await fileToBase64(file);
+        if (cancelImportRef.current) break;
         const fileHash = await computeImageSha256(file);
+        if (cancelImportRef.current) break;
 
         // Absolute Content-Hash Duplicate Check BEFORE OCR or AI
         const stored = loadStoredScreenshots();
@@ -228,6 +235,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
           thumbnailMax: 320,
           thumbnailQuality: 0.78,
         });
+        if (cancelImportRef.current) break;
         const optimizedBase64 = optResult.optimizedBase64 || base64;
         const thumbnailUri = optResult.thumbnailBase64 || base64;
 
@@ -273,6 +281,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
           }
         }
 
+        if (cancelImportRef.current) break;
         const fullText = (analysis?.fullText || ocrText || "").trim();
 
         // Heuristics
@@ -337,6 +346,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
 
         const combinedTextForUrls = [fullText, selectedTitle, summary, description, ...cleanKeywords].filter(Boolean).join(" ");
         const websiteInfo = extractWebsitesFromText(combinedTextForUrls);
+        if (cancelImportRef.current) break;
 
         const rawItem: Partial<ScreenshotItem> = {
           id: `snap-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -463,6 +473,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
       });
     }
 
+    setCancelRequested(false);
     setProgress({
       isProcessing: false,
       currentIndex: total,
@@ -716,6 +727,20 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
                 style={{ width: `${percentComplete}%` }}
               />
             </div>
+          </div>
+
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                cancelImportRef.current = true;
+                setCancelRequested(true);
+              }}
+              disabled={cancelRequested}
+              className="px-4 py-2 rounded-xl border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed min-h-[40px]"
+            >
+              {cancelRequested ? "Stopping after current step…" : "Stop import"}
+            </button>
           </div>
 
           <div className="flex items-center justify-center gap-6 text-xs text-[#A5AAA1] pt-2 border-t border-[#30362E]">
