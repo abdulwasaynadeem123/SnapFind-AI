@@ -275,7 +275,7 @@ class SyncEngineService {
   /**
    * Upload payload to Supabase database & storage
    */
-  private async uploadToSupabase(item: ScreenshotItem, settings: AppSettings): Promise<boolean> {
+  private async uploadToSupabase(item: ScreenshotItem, _settings: AppSettings): Promise<boolean> {
     const userIdToUse = (item.user_id && item.user_id !== "guest")
       ? item.user_id
       : (item.userId && item.userId !== "guest")
@@ -284,29 +284,71 @@ class SyncEngineService {
           ? this.currentUserId
           : null;
 
-    let imageUrlToUse = item.imageUrl || item.image_uri || "";
+    if (!isSupabaseConfigured) {
+      await new Promise((res) => setTimeout(res, 300));
+      return true;
+    }
+    if (!userIdToUse) return false;
 
-    // Upload image to Supabase Storage bucket if base64/blob
-    if (isSupabaseConfigured && userIdToUse && imageUrlToUse.startsWith("data:")) {
+    // Resolve conflicts before uploading so a stale local copy cannot overwrite a newer cloud image.
+    const { data: remoteData, error: remoteReadError } = await supabase
+      .from("screenshots")
+      .select("date_modified, created_at")
+      .eq("id", item.id)
+      .maybeSingle();
+    if (remoteReadError) {
+      console.warn("[SyncEngine] Could not check cloud version:", remoteReadError.message);
+      return false;
+    }
+    if (remoteData && (remoteData.date_modified || remoteData.created_at)) {
+      const remoteTime = new Date(remoteData.date_modified || remoteData.created_at).getTime();
+      const localTime = new Date(item.dateModified || item.createdAt || Date.now()).getTime();
+      if (remoteTime > localTime) return true;
+    }
+
+    let imageUrlToUse = item.imageUrl || item.image_uri || "";
+    const storageMarker = "storage://screenshots/";
+    let existingStoragePath = imageUrlToUse.startsWith(storageMarker)
+      ? imageUrlToUse.slice(storageMarker.length)
+      : "";
+
+    // Signed URLs are temporary; convert them back to their stable private object path.
+    if (!existingStoragePath && imageUrlToUse.startsWith("https://")) {
       try {
-        const res = await fetch(imageUrlToUse);
-        const blob = await res.blob();
-        const fileExt = blob.type.split("/")[1] || "png";
+        const parsedUrl = new URL(imageUrlToUse);
+        const match = parsedUrl.pathname.match(/\/storage\/v1\/object\/(?:sign|authenticated|public)\/screenshots\/(.+)$/);
+        if (match?.[1]) existingStoragePath = decodeURIComponent(match[1]);
+      } catch {}
+    }
+
+    if (existingStoragePath) {
+      imageUrlToUse = `${storageMarker}${existingStoragePath}`;
+    } else if (imageUrlToUse.startsWith("data:") || imageUrlToUse.startsWith("blob:")) {
+      try {
+        const response = await fetch(imageUrlToUse);
+        if (!response.ok) throw new Error(`Image fetch failed: ${response.status}`);
+        const blob = await response.blob();
+        const mime = blob.type.toLowerCase();
+        const extensionByMime: Record<string, string> = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/webp": "webp",
+          "image/gif": "gif",
+        };
+        const fileExt = extensionByMime[mime];
+        if (!fileExt) throw new Error(`Unsupported screenshot image type: ${mime || "unknown"}`);
         const filePath = `${userIdToUse}/${item.id}.${fileExt}`;
         const { error: uploadErr } = await supabase.storage
           .from("screenshots")
-          .upload(filePath, blob, { upsert: true });
-
-        if (!uploadErr) {
-          const { data: publicUrlData } = supabase.storage
-            .from("screenshots")
-            .getPublicUrl(filePath);
-          if (publicUrlData?.publicUrl) {
-            imageUrlToUse = publicUrlData.publicUrl;
-          }
+          .upload(filePath, blob, { upsert: true, contentType: mime });
+        if (uploadErr) {
+          console.warn("[SyncEngine] Private screenshot upload failed:", uploadErr.message);
+          return false;
         }
-      } catch (err) {
-        console.warn("[SyncEngine] Supabase storage upload warning:", err);
+        imageUrlToUse = `${storageMarker}${filePath}`;
+      } catch (err: any) {
+        console.warn("[SyncEngine] Screenshot image upload failed:", err?.message || err);
+        return false;
       }
     }
 
@@ -348,36 +390,12 @@ class SyncEngineService {
       qr_url: item.qr_url || item.qrUrl || (typeof item.qr_code === "object" ? item.qr_code?.url : null),
     };
 
-    if (isSupabaseConfigured) {
-      // Conflict resolution check
-      const { data: remoteData } = await supabase
-        .from("screenshots")
-        .select("date_modified, created_at")
-        .eq("id", item.id)
-        .maybeSingle();
-
-      if (remoteData && (remoteData.date_modified || remoteData.created_at)) {
-        const remoteTime = new Date(remoteData.date_modified || remoteData.created_at).getTime();
-        const localTime = new Date(item.dateModified || item.createdAt || Date.now()).getTime();
-
-        if (remoteTime > localTime) {
-          console.log(`[SyncEngine] Conflict resolved (Remote is newer for ${item.id}).`);
-          return true;
-        }
-      }
-
-      // Upsert local record into Supabase
-      const { error } = await supabase.from("screenshots").upsert(payload, { onConflict: "id" });
-      if (error) {
-        console.warn("[SyncEngine] Supabase upsert error:", error.message);
-        return false;
-      }
-      return true;
-    } else {
-      // Offline / demo simulation
-      await new Promise((res) => setTimeout(res, 300));
-      return true;
+    const { error } = await supabase.from("screenshots").upsert(payload, { onConflict: "id" });
+    if (error) {
+      console.warn("[SyncEngine] Supabase upsert error:", error.message);
+      return false;
     }
+    return true;
   }
 
   /**
@@ -415,17 +433,17 @@ class SyncEngineService {
    * Download user screenshots from Supabase
    */
   public async downloadUserScreenshotsFromSupabase(userId: string): Promise<ScreenshotItem[]> {
-    if (!isSupabaseConfigured || !userId || userId === "guest") {
-      return [];
-    }
+    if (!isSupabaseConfigured || !userId || userId === "guest") return [];
 
     try {
       const { data, error } = await supabase
         .from("screenshots")
         .select(`
-          id, user_id, title, category, image_url, ocr_snippet,
-          full_ocr_text, key_entities, tags, created_at, date_modified,
-          is_favorite, file_size_mb, file_name, sha256_hash
+          id, user_id, title, category, image_url, image_uri, ocr_snippet,
+          ocr_text, full_ocr_text, ai_description, description, summary,
+          key_entities, keywords, tags, objects, created_at, date_created,
+          date_modified, indexed_at, is_favorite, file_size_mb, file_size_kb,
+          file_name, sha256_hash, file_hash
         `)
         .eq("user_id", userId)
         .order("created_at", { ascending: false })
@@ -435,37 +453,57 @@ class SyncEngineService {
         console.warn("[SyncEngine] Failed to download screenshots from Supabase:", error.message);
         return [];
       }
+      if (!data?.length) return [];
 
-      if (!data || data.length === 0) return [];
+      return await Promise.all(data.map(async (row: any) => {
+        const storedImageRef = row.image_url || row.image_uri || "";
+        let displayImageUrl = storedImageRef;
+        const storageMarker = "storage://screenshots/";
+        if (storedImageRef.startsWith(storageMarker)) {
+          const filePath = storedImageRef.slice(storageMarker.length);
+          const { data: signedData, error: signedError } = await supabase.storage
+            .from("screenshots")
+            .createSignedUrl(filePath, 3600);
+          if (signedError || !signedData?.signedUrl) {
+            console.warn("[SyncEngine] Could not create private screenshot URL:", signedError?.message);
+            displayImageUrl = "";
+          } else {
+            displayImageUrl = signedData.signedUrl;
+          }
+        }
 
-      return data.map((row: any) => ({
-        id: row.id,
-        user_id: row.user_id || userId,
-        userId: row.user_id || userId,
-        title: row.title || "Screenshot",
-        category: row.category || "Other",
-        summary: row.ai_description || row.ocr_snippet || "",
-        ai_description: row.ai_description || row.ocr_snippet || "",
-        fullText: row.full_ocr_text || row.ocr_text || "",
-        ocr_text: row.full_ocr_text || row.ocr_text || "",
-        keyEntities: Array.isArray(row.key_entities) ? row.key_entities : (Array.isArray(row.keywords) ? row.keywords : []),
-        tags: Array.isArray(row.tags) ? row.tags : ["screenshot"],
-        imageUrl: row.image_url || row.image_uri || "",
-        image_uri: row.image_url || row.image_uri || "",
-        createdAt: row.created_at || row.date_created || new Date().toISOString(),
-        date_created: row.created_at || row.date_created || new Date().toISOString(),
-        dateModified: row.date_modified || row.created_at || new Date().toISOString(),
-        date_modified: row.date_modified || row.created_at || new Date().toISOString(),
-        indexedAt: row.indexed_at || row.created_at || new Date().toISOString(),
-        isFavorite: Boolean(row.is_favorite),
-        favorite: Boolean(row.is_favorite),
-        fileSizeKB: row.file_size_mb ? Math.round(row.file_size_mb * 1024) : (row.file_size_kb || 500),
-        fileName: row.file_name || "screenshot.png",
-        sha256Hash: row.sha256_hash || row.file_hash || row.hash || undefined,
-        sha256_hash: row.sha256_hash || row.file_hash || row.hash || undefined,
-        hash: row.sha256_hash || row.file_hash || row.hash || undefined,
-        fileHash: row.file_hash || row.sha256_hash || row.hash || undefined,
-        syncStatus: "Synced",
+        return {
+          id: row.id,
+          user_id: row.user_id || userId,
+          userId: row.user_id || userId,
+          title: row.title || "Screenshot",
+          category: row.category || "Other",
+          summary: row.summary || row.ai_description || row.ocr_snippet || "",
+          ai_description: row.ai_description || row.description || row.summary || row.ocr_snippet || "",
+          description: row.description || row.ai_description || "",
+          fullText: row.full_ocr_text || row.ocr_text || "",
+          ocr_text: row.full_ocr_text || row.ocr_text || "",
+          keyEntities: Array.isArray(row.key_entities) ? row.key_entities : (Array.isArray(row.keywords) ? row.keywords : []),
+          keywords: Array.isArray(row.keywords) ? row.keywords : [],
+          objects: Array.isArray(row.objects) ? row.objects : [],
+          tags: Array.isArray(row.tags) ? row.tags : ["screenshot"],
+          imageUrl: displayImageUrl,
+          image_uri: displayImageUrl,
+          createdAt: row.created_at || row.date_created || new Date().toISOString(),
+          date_created: row.date_created || row.created_at || new Date().toISOString(),
+          dateModified: row.date_modified || row.created_at || new Date().toISOString(),
+          date_modified: row.date_modified || row.created_at || new Date().toISOString(),
+          indexedAt: row.indexed_at || row.created_at || new Date().toISOString(),
+          isFavorite: Boolean(row.is_favorite),
+          favorite: Boolean(row.is_favorite),
+          fileSizeKB: row.file_size_kb || (row.file_size_mb ? Math.round(row.file_size_mb * 1024) : 500),
+          fileName: row.file_name || "screenshot.png",
+          sha256Hash: row.sha256_hash || row.file_hash || undefined,
+          sha256_hash: row.sha256_hash || row.file_hash || undefined,
+          hash: row.sha256_hash || row.file_hash || undefined,
+          fileHash: row.file_hash || row.sha256_hash || undefined,
+          syncStatus: "Synced" as const,
+        };
       }));
     } catch (err) {
       console.error("[SyncEngine] Exception downloading screenshots:", err);
