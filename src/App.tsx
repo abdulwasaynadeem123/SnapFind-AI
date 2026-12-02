@@ -79,7 +79,7 @@ import { GalleryPermissionModal } from "./components/GalleryPermissionModal";
 import { FounderFeedbackPrompt } from "./components/FounderFeedbackPrompt";
 import { FounderBanner } from "./components/FounderBanner";
 import { VipSeatInvitationModal } from "./components/VipSeatInvitationModal";
-const LazySnapDashPageView = React.lazy(() => import("./components/game/SnapDashPageView").then(({ SnapDashPageView }) => ({ default: SnapDashPageView })));
+
 import { GiveFeedbackModal } from "./components/feedback/GiveFeedbackModal";
 import { INITIAL_SAMPLE_SCREENSHOTS } from "./data/sampleScreenshots";
 import { clearUserSessionData } from "./services/storage";
