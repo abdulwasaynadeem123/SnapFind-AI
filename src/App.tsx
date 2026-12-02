@@ -47,8 +47,6 @@ import { Navbar } from "./components/Navbar";
 import { SidebarNavigation } from "./components/SidebarNavigation";
 import { SearchBar } from "./components/SearchBar";
 import { ScreenshotGrid } from "./components/ScreenshotGrid";
-import { ImageViewerModal } from "./components/ImageViewerModal";
-import { AuthModal } from "./components/AuthModal";
 import { NotificationCenter } from "./components/NotificationCenter";
 const LazyBatchImporter = React.lazy(() => import("./components/BatchImporter").then((m) => ({ default: m.BatchImporter })));
 const LazySearchHistoryView = React.lazy(() => import("./components/SearchHistoryView").then((m) => ({ default: m.SearchHistoryView })));
@@ -68,6 +66,12 @@ const LazyAdminPaymentsPage = React.lazy(() => import("./components/admin/AdminP
 const LazyFeedbackView = React.lazy(() => import("./components/FeedbackView").then((m) => ({ default: m.FeedbackView })));
 const LazyFoundersPageView = React.lazy(() => import("./components/FoundersPageView").then((m) => ({ default: m.FoundersPageView })));
 const LazyDemoView = React.lazy(() => import("./components/DemoView").then((m) => ({ default: m.DemoView })));
+const LazyImageViewerModal = React.lazy(() => import("./components/ImageViewerModal").then((m) => ({ default: m.ImageViewerModal })));
+const LazyAuthModal = React.lazy(() => import("./components/AuthModal").then((m) => ({ default: m.AuthModal })));
+const LazyVipSeatInvitationModal = React.lazy(() => import("./components/VipSeatInvitationModal").then((m) => ({ default: m.VipSeatInvitationModal })));
+const LazyGiveFeedbackModal = React.lazy(() => import("./components/feedback/GiveFeedbackModal").then((m) => ({ default: m.GiveFeedbackModal })));
+const LazyUpdateModal = React.lazy(() => import("./components/update/UpdateModal").then((m) => ({ default: m.UpdateModal })));
+const LazyWhatsNewModal = React.lazy(() => import("./components/update/WhatsNewModal").then((m) => ({ default: m.WhatsNewModal })));
 const LazyStatsOverview = React.lazy(() => import("./components/StatsOverview"));
 const LazySnapDashPageView = React.lazy(() => import("./components/game/SnapDashPageView").then(({ SnapDashPageView }) => ({ default: SnapDashPageView })));
 import { BottomNavigation, NavViewType } from "./components/BottomNavigation";
@@ -78,9 +82,7 @@ import { OfflineBanner } from "./components/OfflineBanner";
 import { GalleryPermissionModal } from "./components/GalleryPermissionModal";
 import { FounderFeedbackPrompt } from "./components/FounderFeedbackPrompt";
 import { FounderBanner } from "./components/FounderBanner";
-import { VipSeatInvitationModal } from "./components/VipSeatInvitationModal";
 
-import { GiveFeedbackModal } from "./components/feedback/GiveFeedbackModal";
 import { INITIAL_SAMPLE_SCREENSHOTS } from "./data/sampleScreenshots";
 import { clearUserSessionData } from "./services/storage";
 
@@ -89,8 +91,6 @@ import { searchEngine } from "./services/searchEngine";
 import { processingQueue } from "./services/processingQueue";
 import { NotificationService } from "./services/notificationService";
 import { UpdateService, UpdateState } from "./services/updateService";
-import { UpdateModal } from "./components/update/UpdateModal";
-import { WhatsNewModal } from "./components/update/WhatsNewModal";
 import { applySeoMetadata } from "./services/seoManager";
 
 function AppContent() {
@@ -2039,7 +2039,7 @@ function AppContent() {
       />
 
       {/* Lightbox Screenshot Inspector Modal */}
-      <ImageViewerModal
+      {selectedItem && <React.Suspense fallback={null}><LazyImageViewerModal
         item={selectedItem}
         items={activeScreenshots}
         onSelectItem={(item) => setSelectedItem(item)}
@@ -2049,11 +2049,11 @@ function AppContent() {
         onDelete={handleDeleteScreenshot}
         onReindex={handleReindexScreenshot}
         onSearchTag={(tag) => handleExecuteSearch(tag)}
-      />
+      /></React.Suspense>}
 
       {/* User Auth / Profile Modal */}
       {isAuthOpen && (
-        <AuthModal
+        <React.Suspense fallback={null}><LazyAuthModal
           onClose={() => setIsAuthOpen(false)}
           isDark={isDark}
           initialMode={authModalMode}
@@ -2065,11 +2065,11 @@ function AppContent() {
               type: "success",
             });
           }}
-        />
+        /></React.Suspense>
       )}
 
       {/* Automatic Lifetime Free invitation for the first 50 newly verified accounts */}
-      <VipSeatInvitationModal
+      {isVipInviteOpen && <React.Suspense fallback={null}><LazyVipSeatInvitationModal
         isOpen={isVipInviteOpen}
         totalSpots={50}
         signupNumber={founderPromoStatus?.signupNumber ?? undefined}
@@ -2121,10 +2121,10 @@ function AppContent() {
           setIsVipInviteOpen(false);
           setVipClaimedInModal(false);
         }}
-      />
+      /></React.Suspense>}
 
       {/* Give Feedback Modal */}
-      <GiveFeedbackModal
+      {isFeedbackModalOpen && <React.Suspense fallback={null}><LazyGiveFeedbackModal
         isOpen={isFeedbackModalOpen}
         onClose={() => setIsFeedbackModalOpen(false)}
         currentPage={feedbackPageContext}
@@ -2137,7 +2137,7 @@ function AppContent() {
             type: "success",
           });
         }}
-      />
+      /></React.Suspense>}
 
       {/* Notification Center Drawer & Toast Notifications */}
       <NotificationCenter
@@ -2176,19 +2176,19 @@ function AppContent() {
       </AnimatePresence>
 
       {/* Free App Update Dialog */}
-      <UpdateModal
+      {isUpdateModalOpen && <React.Suspense fallback={null}><LazyUpdateModal
         isOpen={isUpdateModalOpen}
         onClose={() => setIsUpdateModalOpen(false)}
         updateState={updateState}
         isDark={isDark}
-      />
+      /></React.Suspense>}
 
       {/* Post-Update What's New Dialog */}
-      <WhatsNewModal
+      {isWhatsNewOpen && <React.Suspense fallback={null}><LazyWhatsNewModal
         isOpen={isWhatsNewOpen}
         onClose={() => setIsWhatsNewOpen(false)}
         version={whatsNewVersion}
-      />
+      /></React.Suspense>}
     </div>
   );
 }
