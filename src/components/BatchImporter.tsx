@@ -16,7 +16,7 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { ScreenshotItem } from "../types";
 import { analyzeScreenshotImage } from "../services/api";
-import { extractTextServerOCR } from "../services/ocr";
+import { extractTextServerOCR, extractTextClientOCR } from "../services/ocr";
 import { normalizeScreenshotItem, loadStoredScreenshots } from "../services/storage";
 import { determinePrimaryTitle, printPipelineDebuggingReport } from "../services/pipelineAudit";
 import { INITIAL_SAMPLE_SCREENSHOTS } from "../data/sampleScreenshots";
@@ -245,7 +245,9 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
           console.warn("[BatchImporter] Gemini Vision warning:", aiErr);
         }
 
-        // Fallback to standalone OCR only if AI didn't return text
+        // Try cloud OCR first, then run OCR in the browser so a server/API
+        // outage does not silently turn every imported screenshot into an
+        // unsearchable generic "Screenshot image".
         if (!ocrText) {
           try {
             const ocrRes = await extractTextServerOCR(optimizedBase64, file.name);
@@ -253,7 +255,21 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
               ocrText = (ocrRes.ocrText || ocrRes.text).trim();
             }
           } catch (ocrErr) {
-            console.warn("[BatchImporter] Standalone OCR fallback error:", ocrErr);
+            console.warn("[BatchImporter] Server OCR unavailable; trying local OCR:", ocrErr);
+          }
+        }
+
+        if (!ocrText) {
+          try {
+            const localOcrRes = await extractTextClientOCR(optimizedBase64, undefined, {
+              lang: "eng",
+              skipPreprocessing: false,
+            });
+            if (localOcrRes.success && (localOcrRes.ocrText || localOcrRes.text)) {
+              ocrText = (localOcrRes.ocrText || localOcrRes.text).trim();
+            }
+          } catch (localOcrErr) {
+            console.warn("[BatchImporter] Local OCR fallback failed:", localOcrErr);
           }
         }
 
@@ -346,7 +362,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
           fileName: file.name,
           createdAt: new Date().toISOString(),
           indexedAt: new Date().toISOString(),
-          processingStatus: analysis ? "Completed" : "CompletedWithLimitedMetadata",
+          processingStatus: analysis || fullText ? "Completed" : "CompletedWithLimitedMetadata",
           fileSizeKB: Math.round(file.size / 1024),
           content_hash: fileHash,
           contentHash: fileHash,
