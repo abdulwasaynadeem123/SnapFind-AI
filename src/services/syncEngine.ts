@@ -404,28 +404,34 @@ class SyncEngineService {
   private async syncSettingsAndHistory(settings: AppSettings): Promise<void> {
     if (!isSupabaseConfigured || !this.currentUserId || this.currentUserId === "guest") return;
 
-    try {
-      const history = loadSearchHistory();
-      await supabase.from("settings").upsert({
-        user_id: this.currentUserId,
-        theme: settings.theme,
-        cloud_sync: settings.syncEnabled !== false,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: "user_id" });
+    const userId = this.currentUserId;
+    const history = loadSearchHistory();
+    const { error: settingsError } = await supabase.from("settings").upsert({
+      user_id: userId,
+      theme: settings.theme,
+      cloud_sync: settings.syncEnabled !== false,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "user_id" });
 
-      if (history.length > 0) {
-        const historyRecords = history.slice(0, 30).map((h) => ({
-          id: h.id,
-          user_id: this.currentUserId,
-          query: h.query,
-          timestamp: h.timestamp,
-          result_count: h.resultCount,
-          category_filter: h.categoryFilter || "All",
-        }));
-        await supabase.from("search_history").upsert(historyRecords, { onConflict: "id" });
+    if (settingsError) {
+      throw new Error(`Settings sync failed: ${settingsError.message}`);
+    }
+
+    if (history.length > 0) {
+      const historyRecords = history.slice(0, 30).map((h) => ({
+        id: h.id,
+        user_id: userId,
+        query: h.query,
+        timestamp: h.timestamp,
+        result_count: h.resultCount,
+        category_filter: h.categoryFilter || "All",
+      }));
+      const { error: historyError } = await supabase
+        .from("search_history")
+        .upsert(historyRecords, { onConflict: "id" });
+      if (historyError) {
+        throw new Error(`Search history sync failed: ${historyError.message}`);
       }
-    } catch (e) {
-      console.warn("[SyncEngine] Failed to sync settings/history to Supabase:", e);
     }
   }
 
