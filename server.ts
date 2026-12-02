@@ -44,7 +44,7 @@ app.use((req, res, next) => {
     "worker-src 'self' blob: data: https://cdn.jsdelivr.net",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob: https://nfxcbuseslfqaoywvzas.supabase.co https://*.googleusercontent.com",
+    "img-src 'self' data: blob: https://nfxcbuseslfqaoywvzas.supabase.co https://*.googleusercontent.com https://img.magnific.com",
     "connect-src 'self' blob: data: https://nfxcbuseslfqaoywvzas.supabase.co wss://nfxcbuseslfqaoywvzas.supabase.co https://accounts.google.com https://apis.google.com https://cdn.jsdelivr.net https://tessdata.projectnaptha.com",
     "frame-src 'self' https://accounts.google.com https://*.supabase.co",
     "object-src 'none'",
