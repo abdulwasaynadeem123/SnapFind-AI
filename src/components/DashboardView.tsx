@@ -25,7 +25,7 @@ import { ScreenshotItem, CategoryType, CollectionItem, SearchHistoryItem } from 
 import { NavViewType } from "./BottomNavigation";
 import { motion } from "motion/react";
 import { indexingEngine, PersistedIndexingState } from "../services/indexingEngine";
-import { Vault3DExplorerModal } from "./Vault3DExplorerModal";
+const LazyVault3DExplorerModal = React.lazy(() => import("./Vault3DExplorerModal").then(({ Vault3DExplorerModal }) => ({ default: Vault3DExplorerModal })));
 
 interface DashboardViewProps {
   screenshots: ScreenshotItem[];
@@ -152,12 +152,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="min-h-screen bg-[#080908] text-[#F7F8F5] pb-24 font-sans selection:bg-[#B7F36B] selection:text-[#080908]">
       {/* 3D Vault Explorer Modal */}
-      <Vault3DExplorerModal
-        isOpen={is3DVaultOpen}
-        onClose={() => setIs3DVaultOpen(false)}
-        screenshots={screenshots}
-        onSelectScreenshot={onSelectScreenshot}
-      />
+      <React.Suspense fallback={null}>
+        <LazyVault3DExplorerModal
+          isOpen={is3DVaultOpen}
+          onClose={() => setIs3DVaultOpen(false)}
+          screenshots={screenshots}
+          onSelectScreenshot={onSelectScreenshot}
+        />
+      </React.Suspense>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-8">
         {/* Top Header & Quick Actions */}
