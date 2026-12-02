@@ -34,13 +34,13 @@ import { decodeQrFromImage, extractWebsitesFromText } from "../utils/qrDetector"
 // Bound every asynchronous import stage so one stalled browser worker or network
 // request cannot leave the importer spinner running forever.
 function withImportTimeout<T>(operation: Promise<T>, timeoutMs: number, stage: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  return Promise.race([
-    operation,
-    new Promise<T>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${stage} timed out after ${Math.round(timeoutMs / 1000)} seconds`)), timeoutMs);
-    }),
-  ]).finally(() => clearTimeout(timer!));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${stage} timed out after ${Math.round(timeoutMs / 1000)} seconds`)), timeoutMs);
+  });
+  return Promise.race([operation, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 interface BatchImporterProps {
