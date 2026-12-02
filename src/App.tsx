@@ -53,7 +53,7 @@ import { SearchHistoryView } from "./components/SearchHistoryView";
 import { SettingsView } from "./components/SettingsView";
 import { AuthModal } from "./components/AuthModal";
 import { NotificationCenter } from "./components/NotificationCenter";
-import { StatsOverview } from "./components/StatsOverview";
+const LazyStatsOverview = React.lazy(() => import("./components/StatsOverview"));
 import { BottomNavigation, NavViewType } from "./components/BottomNavigation";
 import { LandingScreen } from "./components/LandingScreen";
 import { DashboardView } from "./components/DashboardView";
@@ -77,7 +77,7 @@ import { FounderFeedbackPrompt } from "./components/FounderFeedbackPrompt";
 import { FounderBanner } from "./components/FounderBanner";
 import { FoundersPageView } from "./components/FoundersPageView";
 import { VipSeatInvitationModal } from "./components/VipSeatInvitationModal";
-import { SnapDashPageView } from "./components/game/SnapDashPageView";
+const LazySnapDashPageView = React.lazy(() => import("./components/game/SnapDashPageView").then(({ SnapDashPageView }) => ({ default: SnapDashPageView })));
 import { GiveFeedbackModal } from "./components/feedback/GiveFeedbackModal";
 import { DemoView } from "./components/DemoView";
 import { INITIAL_SAMPLE_SCREENSHOTS } from "./data/sampleScreenshots";
@@ -1728,11 +1728,13 @@ function AppContent() {
                     onDeleteHistoryItem={handleDeleteHistoryItem}
                   />
 
-                  <StatsOverview
-                    screenshots={accessibleScreenshots}
-                    isDark={isDark}
-                    onSelectCategory={(cat) => setSelectedCategory(cat)}
-                  />
+                  <React.Suspense fallback={<div className="text-xs text-[#A5AAA1]">Loading overview…</div>}>
+                    <LazyStatsOverview
+                      screenshots={accessibleScreenshots}
+                      isDark={isDark}
+                      onSelectCategory={(cat) => setSelectedCategory(cat)}
+                    />
+                  </React.Suspense>
 
                   <ScreenshotGrid
                     screenshots={accessibleScreenshots}
@@ -2007,13 +2009,15 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <SnapDashPageView
-                  user={activeUser}
-                  onNavigate={(v) => setActiveView(v)}
-                  onOpenFeedback={handleOpenFeedback}
-                  onOpenAuthModal={() => setIsAuthOpen(true)}
-                  isDark={isDark}
-                />
+                <React.Suspense fallback={<div className="min-h-[50vh] grid place-items-center text-sm text-[#A5AAA1]">Loading SnapDash…</div>}>
+                  <LazySnapDashPageView
+                    user={activeUser}
+                    onNavigate={(v) => setActiveView(v)}
+                    onOpenFeedback={handleOpenFeedback}
+                    onOpenAuthModal={() => setIsAuthOpen(true)}
+                    isDark={isDark}
+                  />
+                </React.Suspense>
               </motion.div>
             )}
           </AnimatePresence>
