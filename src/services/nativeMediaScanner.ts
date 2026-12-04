@@ -257,15 +257,31 @@ class NativeMediaScannerService {
       }
 
       const scanRes = await SnapFindMediaScanner.scanExistingScreenshots({ sinceTimestamp });
-      this.totalDiscoveredInScan = Math.max(this.totalDiscoveredInScan, scanRes.totalFound || 0);
+      const mediaItems = Array.isArray(scanRes.screenshots) ? scanRes.screenshots : [];
+      const candidates = mediaItems.map((item) => toCandidate(item, this.activeUserId!));
 
-      if (scanRes.lastScanTimestamp && scanRes.lastScanTimestamp > 0) {
+      // Do not rely on native bridge events for correctness: some WebView/device
+      // combinations can deliver the completion event late or not at all.
+      // The method result is authoritative and is ingested directly here.
+      const ingestion = indexingEngine.ingestScreenshotCandidates(candidates);
+      this.totalDiscoveredInScan = Math.max(this.totalDiscoveredInScan, scanRes.totalFound || candidates.length);
+
+      // Advance the incremental cursor only after every discovered media ID is
+      // safely tracked. If quota/storage prevents enqueueing, the next scan must
+      // see these images again instead of silently skipping them forever.
+      const trackedIds = indexingEngine.getIndexedImageIds();
+      const allCandidatesTracked = candidates.every((candidate) => trackedIds.has(candidate.id));
+      if (allCandidatesTracked && scanRes.lastScanTimestamp && scanRes.lastScanTimestamp > 0) {
         indexingEngine.setLastScanTimestamp(new Date(scanRes.lastScanTimestamp).toISOString(), this.activeUserId);
       }
 
       this.isScanningGallery = false;
       this.notifyPermissionListeners();
-      return { totalFound: scanRes.totalFound || 0, enqueued: 0, skipped: 0 };
+      return {
+        totalFound: scanRes.totalFound || candidates.length,
+        enqueued: ingestion.enqueued,
+        skipped: ingestion.skipped,
+      };
     } catch (err: any) {
       this.isScanningGallery = false;
       if (/permission|revoked/i.test(String(err?.message || ''))) {
@@ -395,10 +411,8 @@ class NativeMediaScannerService {
           this.totalDiscoveredInScan = progress.total;
           this.notifyPermissionListeners();
         }
-        if (progress.screenshot) {
-          const candidate = toCandidate(progress.screenshot, this.activeUserId);
-          indexingEngine.ingestScreenshotCandidate(candidate);
-        }
+        // Progress events update UI only. The final method result is ingested
+        // by scanScreenshots(), avoiding event-delivery races and double enqueue.
       });
 
       // Listen for initial scan completed batch (deduplicated deterministically via mediaId)
@@ -406,13 +420,8 @@ class NativeMediaScannerService {
         if (!this.activeUserId || !this.getPermissionStatus().granted) return;
         this.isScanningGallery = false;
         this.totalDiscoveredInScan = Math.max(this.totalDiscoveredInScan, data.totalFound || 0);
-        if (data.lastScanTimestamp && data.lastScanTimestamp > 0) {
-          indexingEngine.setLastScanTimestamp(new Date(data.lastScanTimestamp).toISOString(), this.activeUserId);
-        }
-        if (Array.isArray(data.screenshots) && data.screenshots.length > 0) {
-          const candidates = data.screenshots.map((item) => toCandidate(item, this.activeUserId!));
-          indexingEngine.ingestScreenshotCandidates(candidates);
-        }
+        // The scanScreenshots() method result owns ingestion and cursor updates.
+        // This event is retained for UI completion notification only.
         this.notifyPermissionListeners();
       });
 
