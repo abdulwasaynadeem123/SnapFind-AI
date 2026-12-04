@@ -448,7 +448,26 @@ describe("AuthContext Lifecycle, Profile Schema & Deletion Safety", () => {
       expect(screen.getByTestId("user-id").textContent).toBe("google-user-verified");
     });
     expect(mockExchangeCodeForSession).toHaveBeenCalledTimes(1);
-  });  it("executes dedicated lightweight /auth/callback popup script without mounting main app, posts to opener, and closes", async () => {
+  });  it("does not intercept same-tab /auth/callback so AuthProvider can exchange the PKCE code", () => {
+    const originalName = window.name;
+    const originalOpener = Object.getOwnPropertyDescriptor(window, "opener");
+    Object.defineProperty(window, "opener", { configurable: true, value: null });
+    window.name = "";
+    window.history.replaceState({}, "", "/auth/callback?code=same-tab-pkce-code");
+
+    try {
+      expect(shouldInterceptOAuthPopupBeforeMount()).toBe(false);
+      const rootDiv = document.createElement("div");
+      expect(runLightweightOAuthPopupCallback(rootDiv)).toBe(false);
+      expect(rootDiv.childNodes).toHaveLength(0);
+    } finally {
+      window.name = originalName;
+      if (originalOpener) Object.defineProperty(window, "opener", originalOpener);
+      else delete (window as any).opener;
+    }
+  });
+
+  it("executes dedicated lightweight /auth/callback popup script without mounting main app, posts to opener, and closes", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const callbackScript = fs.readFileSync(

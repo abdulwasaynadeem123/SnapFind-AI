@@ -30,12 +30,15 @@ export function shouldInterceptOAuthPopupBeforeMount(): boolean {
     hashParams?.get("type") === "recovery" ||
     pathname === "/reset-password";
   if (isRecovery) return false;
-  if (pathname === "/auth/callback" || pathname === "/auth-callback.html") return true;
-
+  // Same-tab OAuth must mount the React app so AuthProvider can exchange
+  // the PKCE code using the verifier stored in this tab's Supabase storage.
+  // Only lightweight-intercept callbacks that belong to a real OAuth popup.
   const isPopupContext =
     Boolean(window.opener && window.opener !== window) ||
     window.name === OAUTH_POPUP_NAME;
   if (!isPopupContext) return false;
+
+  if (pathname === "/auth/callback" || pathname === "/auth-callback.html") return true;
 
   return Boolean(
     searchParams.get("code") ||
