@@ -58,6 +58,7 @@ export interface SnapFindMediaScannerPlugin {
   scanExistingScreenshots(options?: { sinceTimestamp?: number }): Promise<{
     totalFound: number;
     lastScanTimestamp?: number;
+    screenshots: MediaScreenshotRecord[];
   }>;
   startScreenshotMonitoring(): Promise<{ active: boolean }>;
   stopScreenshotMonitoring(): Promise<{ active: boolean }>;
