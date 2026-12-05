@@ -32,8 +32,12 @@ export class SnapFindMediaScannerWeb extends WebPlugin implements SnapFindMediaS
     throw new Error('Native MediaStore access is only available in the Android app.');
   }
 
-  async scanExistingScreenshots(): Promise<{ totalFound: number; lastScanTimestamp?: number }> {
-    return { totalFound: 0, lastScanTimestamp: 0 };
+  async scanExistingScreenshots(): Promise<{
+    totalFound: number;
+    lastScanTimestamp?: number;
+    screenshots: [];
+  }> {
+    return { totalFound: 0, lastScanTimestamp: 0, screenshots: [] };
   }
 
   async startScreenshotMonitoring(): Promise<{ active: boolean }> {
