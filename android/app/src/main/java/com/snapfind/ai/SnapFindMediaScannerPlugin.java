@@ -534,6 +534,10 @@ public class SnapFindMediaScannerPlugin extends Plugin {
                 JSObject res = new JSObject();
                 res.put("totalFound", screenshots.size());
                 res.put("lastScanTimestamp", maxTimestampMs);
+                // Return the discovered records as the authoritative result as
+                // well as emitting progress/completion events. The JS service
+                // can then ingest them even if a WebView drops an event.
+                res.put("screenshots", array);
                 call.resolve(res);
             }).start();
         });
