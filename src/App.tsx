@@ -47,39 +47,42 @@ import { Navbar } from "./components/Navbar";
 import { SidebarNavigation } from "./components/SidebarNavigation";
 import { SearchBar } from "./components/SearchBar";
 import { ScreenshotGrid } from "./components/ScreenshotGrid";
-import { ImageViewerModal } from "./components/ImageViewerModal";
-import { BatchImporter } from "./components/BatchImporter";
-import { SearchHistoryView } from "./components/SearchHistoryView";
-import { SettingsView } from "./components/SettingsView";
-import { AuthModal } from "./components/AuthModal";
 import { NotificationCenter } from "./components/NotificationCenter";
+const LazyBatchImporter = React.lazy(() => import("./components/BatchImporter").then((m) => ({ default: m.BatchImporter })));
+const LazySearchHistoryView = React.lazy(() => import("./components/SearchHistoryView").then((m) => ({ default: m.SearchHistoryView })));
+const LazySettingsView = React.lazy(() => import("./components/SettingsView").then((m) => ({ default: m.SettingsView })));
+const LazyLandingScreen = React.lazy(() => import("./components/LandingScreen").then((m) => ({ default: m.LandingScreen })));
+const LazyDashboardView = React.lazy(() => import("./components/DashboardView").then((m) => ({ default: m.DashboardView })));
+const LazyCollectionsView = React.lazy(() => import("./components/CollectionsView").then((m) => ({ default: m.CollectionsView })));
+const LazyTimelineView = React.lazy(() => import("./components/TimelineView").then((m) => ({ default: m.TimelineView })));
+const LazySearchView = React.lazy(() => import("./components/SearchView").then((m) => ({ default: m.SearchView })));
+const LazyFavoritesView = React.lazy(() => import("./components/FavoritesView").then((m) => ({ default: m.FavoritesView })));
+const LazyTrashView = React.lazy(() => import("./components/TrashView").then((m) => ({ default: m.TrashView })));
+const LazyResetPasswordView = React.lazy(() => import("./components/ResetPasswordView").then((m) => ({ default: m.ResetPasswordView })));
+const LazyPricingPageView = React.lazy(() => import("./components/PricingPageView").then((m) => ({ default: m.PricingPageView })));
+const LazyNotificationPageView = React.lazy(() => import("./components/NotificationPageView").then((m) => ({ default: m.NotificationPageView })));
+const LazyAccountPageView = React.lazy(() => import("./components/AccountPageView").then((m) => ({ default: m.AccountPageView })));
+const LazyAdminPaymentsPage = React.lazy(() => import("./components/admin/AdminPaymentsPage").then((m) => ({ default: m.AdminPaymentsPage })));
+const LazyFeedbackView = React.lazy(() => import("./components/FeedbackView").then((m) => ({ default: m.FeedbackView })));
+const LazyFoundersPageView = React.lazy(() => import("./components/FoundersPageView").then((m) => ({ default: m.FoundersPageView })));
+const LazyDemoView = React.lazy(() => import("./components/DemoView").then((m) => ({ default: m.DemoView })));
+const LazyImageViewerModal = React.lazy(() => import("./components/ImageViewerModal").then((m) => ({ default: m.ImageViewerModal })));
+const LazyAuthModal = React.lazy(() => import("./components/AuthModal").then((m) => ({ default: m.AuthModal })));
+const LazyVipSeatInvitationModal = React.lazy(() => import("./components/VipSeatInvitationModal").then((m) => ({ default: m.VipSeatInvitationModal })));
+const LazyGiveFeedbackModal = React.lazy(() => import("./components/feedback/GiveFeedbackModal").then((m) => ({ default: m.GiveFeedbackModal })));
+const LazyUpdateModal = React.lazy(() => import("./components/update/UpdateModal").then((m) => ({ default: m.UpdateModal })));
+const LazyWhatsNewModal = React.lazy(() => import("./components/update/WhatsNewModal").then((m) => ({ default: m.WhatsNewModal })));
 const LazyStatsOverview = React.lazy(() => import("./components/StatsOverview"));
+const LazySnapDashPageView = React.lazy(() => import("./components/game/SnapDashPageView").then(({ SnapDashPageView }) => ({ default: SnapDashPageView })));
 import { BottomNavigation, NavViewType } from "./components/BottomNavigation";
-import { LandingScreen } from "./components/LandingScreen";
-import { DashboardView } from "./components/DashboardView";
-import { CollectionsView } from "./components/CollectionsView";
-import { TimelineView } from "./components/TimelineView";
-import { SearchView } from "./components/SearchView";
-import { FavoritesView } from "./components/FavoritesView";
-import { TrashView } from "./components/TrashView";
-import { ResetPasswordView } from "./components/ResetPasswordView";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useOnlineStatus } from "./hooks/useOnlineStatus";
 import { useRouteScrollReset } from "./hooks/useRouteScrollReset";
 import { OfflineBanner } from "./components/OfflineBanner";
 import { GalleryPermissionModal } from "./components/GalleryPermissionModal";
-import { PricingPageView } from "./components/PricingPageView";
-import { NotificationPageView } from "./components/NotificationPageView";
-import { AccountPageView } from "./components/AccountPageView";
-import { AdminPaymentsPage } from "./components/admin/AdminPaymentsPage";
-import { FeedbackView } from "./components/FeedbackView";
 import { FounderFeedbackPrompt } from "./components/FounderFeedbackPrompt";
 import { FounderBanner } from "./components/FounderBanner";
-import { FoundersPageView } from "./components/FoundersPageView";
-import { VipSeatInvitationModal } from "./components/VipSeatInvitationModal";
-const LazySnapDashPageView = React.lazy(() => import("./components/game/SnapDashPageView").then(({ SnapDashPageView }) => ({ default: SnapDashPageView })));
-import { GiveFeedbackModal } from "./components/feedback/GiveFeedbackModal";
-import { DemoView } from "./components/DemoView";
+
 import { INITIAL_SAMPLE_SCREENSHOTS } from "./data/sampleScreenshots";
 import { clearUserSessionData } from "./services/storage";
 
@@ -88,8 +91,6 @@ import { searchEngine } from "./services/searchEngine";
 import { processingQueue } from "./services/processingQueue";
 import { NotificationService } from "./services/notificationService";
 import { UpdateService, UpdateState } from "./services/updateService";
-import { UpdateModal } from "./components/update/UpdateModal";
-import { WhatsNewModal } from "./components/update/WhatsNewModal";
 import { applySeoMetadata } from "./services/seoManager";
 
 function AppContent() {
@@ -1474,6 +1475,7 @@ function AppContent() {
             />
           )}
 
+          <React.Suspense fallback={<div className="min-h-[40vh] grid place-items-center text-sm text-[#A5AAA1]">Loading SnapFind…</div>}>
           <AnimatePresence mode="wait">
             {/* Landing View (Public) */}
             {activeView === "landing" && (
@@ -1484,7 +1486,7 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <LandingScreen
+                <LazyLandingScreen
                   onSignUp={() => openAuthModal("register")}
                   onSignIn={() => openAuthModal("login")}
                   onNavigateToSearch={() => setActiveView("search")}
@@ -1502,7 +1504,7 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <DemoView
+                <LazyDemoView
                   onOpenAuth={() => setIsAuthOpen(true)}
                   onLoadSamplesToVault={() => {
                     handleLoadSamplePack();
@@ -1537,7 +1539,7 @@ function AppContent() {
                     onOpenVipClaim={canOfferVipClaim ? () => setIsVipInviteOpen(true) : undefined}
                   />
 
-                  <DashboardView
+                  <LazyDashboardView
                     screenshots={accessibleScreenshots}
                     collections={collections}
                     searchHistory={searchHistory}
@@ -1566,7 +1568,7 @@ function AppContent() {
                   onOpenAuth={() => setIsAuthOpen(true)}
                   isDark={isDark}
                 >
-                  <CollectionsView
+                  <LazyCollectionsView
                     collections={collections}
                     screenshots={activeScreenshots}
                     isDark={isDark}
@@ -1599,7 +1601,7 @@ function AppContent() {
                   onOpenAuth={() => setIsAuthOpen(true)}
                   isDark={isDark}
                 >
-                  <TimelineView
+                  <LazyTimelineView
                     screenshots={accessibleScreenshots}
                     isDark={isDark}
                     onSelectScreenshot={(item) => setSelectedItem(item)}
@@ -1629,7 +1631,7 @@ function AppContent() {
                   onOpenAuth={() => setIsAuthOpen(true)}
                   isDark={isDark}
                 >
-                  <FavoritesView
+                  <LazyFavoritesView
                     screenshots={accessibleScreenshots}
                     isDark={isDark}
                     onSelectScreenshot={(item) => setSelectedItem(item)}
@@ -1660,7 +1662,7 @@ function AppContent() {
                   onOpenAuth={() => openAuthModal("login")}
                   isDark={isDark}
                 >
-                  <TrashView
+                  <LazyTrashView
                     screenshots={trashScreenshots}
                     isDark={isDark}
                     onRestoreScreenshot={handleRestoreScreenshot}
@@ -1684,7 +1686,7 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <ResetPasswordView
+                <LazyResetPasswordView
                   onNavigate={(v) => setActiveView(v)}
                   onOpenAuth={(mode) => openAuthModal(mode || "login")}
                   addToast={addToast}
@@ -1777,7 +1779,7 @@ function AppContent() {
                   onOpenAuth={() => setIsAuthOpen(true)}
                   isDark={isDark}
                 >
-                  <SearchView
+                  <LazySearchView
                     screenshots={accessibleScreenshots}
                     searchResults={searchResults}
                     query={searchQuery}
@@ -1816,7 +1818,7 @@ function AppContent() {
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
                 <ProtectedRoute onOpenAuth={() => setIsAuthOpen(true)} isDark={isDark}>
-                  <BatchImporter
+                  <LazyBatchImporter
                     onAddScreenshots={handleAddScreenshots}
                     isDark={isDark}
                     onFinishImport={() => setActiveView("gallery")}
@@ -1836,7 +1838,7 @@ function AppContent() {
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
                 <ProtectedRoute onOpenAuth={() => setIsAuthOpen(true)} isDark={isDark}>
-                  <SearchHistoryView
+                  <LazySearchHistoryView
                     history={searchHistory}
                     onExecuteSearch={(q) => {
                       handleExecuteSearch(q);
@@ -1859,7 +1861,7 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <PricingPageView
+                <LazyPricingPageView
                   isDark={isDark}
                   onNavigate={(v) => setActiveView(v)}
                   onOpenAuth={() => setIsAuthOpen(true)}
@@ -1877,7 +1879,7 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <PricingPageView
+                <LazyPricingPageView
                   isDark={isDark}
                   onNavigate={(v) => setActiveView(v)}
                   onOpenAuth={() => setIsAuthOpen(true)}
@@ -1896,7 +1898,7 @@ function AppContent() {
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
                 <ProtectedRoute onOpenAuth={() => setIsAuthOpen(true)} isDark={isDark}>
-                  <NotificationPageView
+                  <LazyNotificationPageView
                     notifications={notifications}
                     screenshots={activeScreenshots}
                     isDark={isDark}
@@ -1924,7 +1926,7 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <FeedbackView
+                <LazyFeedbackView
                   isDark={isDark}
                   currentUser={activeUser}
                   screenshots={activeScreenshots}
@@ -1943,7 +1945,7 @@ function AppContent() {
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
                 <ProtectedRoute onOpenAuth={() => setIsAuthOpen(true)} isDark={isDark}>
-                  <SettingsView
+                  <LazySettingsView
                     settings={settings}
                     onUpdateSettings={(newSet) => setSettings((prev) => ({ ...prev, ...newSet }))}
                     user={activeUser}
@@ -1967,7 +1969,7 @@ function AppContent() {
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
                 <ProtectedRoute onOpenAuth={() => setIsAuthOpen(true)} isDark={isDark}>
-                  <AccountPageView
+                  <LazyAccountPageView
                     user={activeUser}
                     isDark={isDark}
                     indexedCount={activeScreenshots.length}
@@ -1990,7 +1992,7 @@ function AppContent() {
                 exit={{ opacity: 0, y: -8 }}
                 transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
               >
-                <AdminPaymentsPage
+                <LazyAdminPaymentsPage
                   user={activeUser}
                   isDark={isDark}
                   onNavigate={(v) => setActiveView(v as NavViewType)}
@@ -2021,6 +2023,7 @@ function AppContent() {
               </motion.div>
             )}
           </AnimatePresence>
+          </React.Suspense>
         </main>
         </div>
       </div>
@@ -2036,7 +2039,7 @@ function AppContent() {
       />
 
       {/* Lightbox Screenshot Inspector Modal */}
-      <ImageViewerModal
+      {selectedItem && <React.Suspense fallback={null}><LazyImageViewerModal
         item={selectedItem}
         items={activeScreenshots}
         onSelectItem={(item) => setSelectedItem(item)}
@@ -2046,11 +2049,11 @@ function AppContent() {
         onDelete={handleDeleteScreenshot}
         onReindex={handleReindexScreenshot}
         onSearchTag={(tag) => handleExecuteSearch(tag)}
-      />
+      /></React.Suspense>}
 
       {/* User Auth / Profile Modal */}
       {isAuthOpen && (
-        <AuthModal
+        <React.Suspense fallback={null}><LazyAuthModal
           onClose={() => setIsAuthOpen(false)}
           isDark={isDark}
           initialMode={authModalMode}
@@ -2062,11 +2065,11 @@ function AppContent() {
               type: "success",
             });
           }}
-        />
+        /></React.Suspense>
       )}
 
       {/* Automatic Lifetime Free invitation for the first 50 newly verified accounts */}
-      <VipSeatInvitationModal
+      {isVipInviteOpen && <React.Suspense fallback={null}><LazyVipSeatInvitationModal
         isOpen={isVipInviteOpen}
         totalSpots={50}
         signupNumber={founderPromoStatus?.signupNumber ?? undefined}
@@ -2118,10 +2121,10 @@ function AppContent() {
           setIsVipInviteOpen(false);
           setVipClaimedInModal(false);
         }}
-      />
+      /></React.Suspense>}
 
       {/* Give Feedback Modal */}
-      <GiveFeedbackModal
+      {isFeedbackModalOpen && <React.Suspense fallback={null}><LazyGiveFeedbackModal
         isOpen={isFeedbackModalOpen}
         onClose={() => setIsFeedbackModalOpen(false)}
         currentPage={feedbackPageContext}
@@ -2134,7 +2137,7 @@ function AppContent() {
             type: "success",
           });
         }}
-      />
+      /></React.Suspense>}
 
       {/* Notification Center Drawer & Toast Notifications */}
       <NotificationCenter
@@ -2173,19 +2176,19 @@ function AppContent() {
       </AnimatePresence>
 
       {/* Free App Update Dialog */}
-      <UpdateModal
+      {isUpdateModalOpen && <React.Suspense fallback={null}><LazyUpdateModal
         isOpen={isUpdateModalOpen}
         onClose={() => setIsUpdateModalOpen(false)}
         updateState={updateState}
         isDark={isDark}
-      />
+      /></React.Suspense>}
 
       {/* Post-Update What's New Dialog */}
-      <WhatsNewModal
+      {isWhatsNewOpen && <React.Suspense fallback={null}><LazyWhatsNewModal
         isOpen={isWhatsNewOpen}
         onClose={() => setIsWhatsNewOpen(false)}
         version={whatsNewVersion}
-      />
+      /></React.Suspense>}
     </div>
   );
 }

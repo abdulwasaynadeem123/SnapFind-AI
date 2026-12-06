@@ -16,7 +16,7 @@ import {
 import { motion, AnimatePresence } from "motion/react";
 import { ScreenshotItem } from "../types";
 import { analyzeScreenshotImage } from "../services/api";
-import { extractTextServerOCR } from "../services/ocr";
+import { extractTextServerOCR, extractTextClientOCR } from "../services/ocr";
 import { normalizeScreenshotItem, loadStoredScreenshots } from "../services/storage";
 import { determinePrimaryTitle, printPipelineDebuggingReport } from "../services/pipelineAudit";
 import { INITIAL_SAMPLE_SCREENSHOTS } from "../data/sampleScreenshots";
@@ -29,6 +29,19 @@ import { optimizeImageForPipeline } from "../utils/imageOptimizer";
 import { PageHeroHeader } from "./PageHeroHeader";
 import { detectScreenshotPrivacy } from "../services/privacyDetector";
 import { decodeQrFromImage, extractWebsitesFromText } from "../utils/qrDetector";
+
+
+// Bound every asynchronous import stage so one stalled browser worker or network
+// request cannot leave the importer spinner running forever.
+function withImportTimeout<T>(operation: Promise<T>, timeoutMs: number, stage: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${stage} timed out after ${Math.round(timeoutMs / 1000)} seconds`)), timeoutMs);
+  });
+  return Promise.race([operation, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
 
 interface BatchImporterProps {
   onAddScreenshots: (newItems: ScreenshotItem[]) => void;
@@ -77,6 +90,8 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
   });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cancelImportRef = useRef(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
 
   const formatFileSize = (bytes: number): string => {
     if (bytes < 1024) return `${bytes} B`;
@@ -158,6 +173,8 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
   const handleStartImportAndIndex = async () => {
     if (stagedFiles.length === 0 || progress.isProcessing) return;
 
+    cancelImportRef.current = false;
+    setCancelRequested(false);
     const total = stagedFiles.length;
     setProgress({
       isProcessing: true,
@@ -176,6 +193,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
     let successes = 0;
 
     for (let i = 0; i < total; i++) {
+      if (cancelImportRef.current) break;
       const staged = stagedFiles[i];
       const file = staged.file;
 
@@ -186,8 +204,10 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
       }));
 
       try {
-        const base64 = await fileToBase64(file);
-        const fileHash = await computeImageSha256(file);
+        const base64 = await withImportTimeout(fileToBase64(file), 15_000, "Reading image file");
+        if (cancelImportRef.current) break;
+        const fileHash = await withImportTimeout(computeImageSha256(file), 10_000, "Checking duplicate");
+        if (cancelImportRef.current) break;
 
         // Absolute Content-Hash Duplicate Check BEFORE OCR or AI
         const stored = loadStoredScreenshots();
@@ -222,12 +242,13 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
         }
 
         // Optimize image payload for OCR & Gemini processing
-        const optResult = await optimizeImageForPipeline(base64, {
+        const optResult = await withImportTimeout(optimizeImageForPipeline(base64, {
           maxDimension: 1600,
           quality: 0.88,
           thumbnailMax: 320,
           thumbnailQuality: 0.78,
-        });
+        }), 20_000, "Optimizing image");
+        if (cancelImportRef.current) break;
         const optimizedBase64 = optResult.optimizedBase64 || base64;
         const thumbnailUri = optResult.thumbnailBase64 || base64;
 
@@ -236,7 +257,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
         let ocrText = "";
 
         try {
-          const res = await analyzeScreenshotImage(optimizedBase64, file.name, file.type || "image/png");
+          const res = await withImportTimeout(analyzeScreenshotImage(optimizedBase64, file.name, file.type || "image/png"), 40_000, "AI analysis");
           if (res.success && res.analysis) {
             analysis = res.analysis;
             ocrText = (analysis.fullText || "").trim();
@@ -245,18 +266,35 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
           console.warn("[BatchImporter] Gemini Vision warning:", aiErr);
         }
 
-        // Fallback to standalone OCR only if AI didn't return text
+        // Try cloud OCR first, then run OCR in the browser so a server/API
+        // outage does not silently turn every imported screenshot into an
+        // unsearchable generic "Screenshot image".
         if (!ocrText) {
           try {
-            const ocrRes = await extractTextServerOCR(optimizedBase64, file.name);
+            const ocrRes = await withImportTimeout(extractTextServerOCR(optimizedBase64, file.name), 35_000, "Server OCR");
             if (ocrRes.success && (ocrRes.ocrText || ocrRes.text)) {
               ocrText = (ocrRes.ocrText || ocrRes.text).trim();
             }
           } catch (ocrErr) {
-            console.warn("[BatchImporter] Standalone OCR fallback error:", ocrErr);
+            console.warn("[BatchImporter] Server OCR unavailable; trying local OCR:", ocrErr);
           }
         }
 
+        if (!ocrText) {
+          try {
+            const localOcrRes = await withImportTimeout(extractTextClientOCR(optimizedBase64, undefined, {
+              lang: "eng",
+              skipPreprocessing: false,
+            }), 35_000, "Browser OCR");
+            if (localOcrRes.success && (localOcrRes.ocrText || localOcrRes.text)) {
+              ocrText = (localOcrRes.ocrText || localOcrRes.text).trim();
+            }
+          } catch (localOcrErr) {
+            console.warn("[BatchImporter] Local OCR fallback failed:", localOcrErr);
+          }
+        }
+
+        if (cancelImportRef.current) break;
         const fullText = (analysis?.fullText || ocrText || "").trim();
 
         // Heuristics
@@ -314,13 +352,14 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
         // QR Code Detection & URL / Website Extraction
         let qrResult = { hasQrCode: false, qrCodeData: null as string | null, qrCodeType: "OTHER" as any, qrUrl: null as string | null };
         try {
-          qrResult = await decodeQrFromImage(optimizedBase64);
+          qrResult = await withImportTimeout(decodeQrFromImage(optimizedBase64), 6_000, "QR detection");
         } catch (qrErr) {
           console.warn("[BatchImporter] QR detection error:", qrErr);
         }
 
         const combinedTextForUrls = [fullText, selectedTitle, summary, description, ...cleanKeywords].filter(Boolean).join(" ");
         const websiteInfo = extractWebsitesFromText(combinedTextForUrls);
+        if (cancelImportRef.current) break;
 
         const rawItem: Partial<ScreenshotItem> = {
           id: `snap-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -346,7 +385,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
           fileName: file.name,
           createdAt: new Date().toISOString(),
           indexedAt: new Date().toISOString(),
-          processingStatus: analysis ? "Completed" : "CompletedWithLimitedMetadata",
+          processingStatus: analysis || fullText ? "Completed" : "CompletedWithLimitedMetadata",
           fileSizeKB: Math.round(file.size / 1024),
           content_hash: fileHash,
           contentHash: fileHash,
@@ -447,6 +486,7 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
       });
     }
 
+    setCancelRequested(false);
     setProgress({
       isProcessing: false,
       currentIndex: total,
@@ -700,6 +740,20 @@ export const BatchImporter: React.FC<BatchImporterProps> = ({
                 style={{ width: `${percentComplete}%` }}
               />
             </div>
+          </div>
+
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                cancelImportRef.current = true;
+                setCancelRequested(true);
+              }}
+              disabled={cancelRequested}
+              className="px-4 py-2 rounded-xl border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-xs font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed min-h-[40px]"
+            >
+              {cancelRequested ? "Stopping after current step…" : "Stop import"}
+            </button>
           </div>
 
           <div className="flex items-center justify-center gap-6 text-xs text-[#A5AAA1] pt-2 border-t border-[#30362E]">
