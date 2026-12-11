@@ -153,6 +153,19 @@ public class ScreenshotForegroundService extends Service {
         }
     }
 
+
+    @Override
+    public void onTimeout(int startId, int foregroundServiceType) {
+        Log.w(TAG, "Foreground-service time limit reached; stopping screenshot monitor.");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+        stopSelf(startId);
+        isRunning = false;
+    }
+
     @Override
     public void onDestroy() {
         if (screenshotObserver != null) {

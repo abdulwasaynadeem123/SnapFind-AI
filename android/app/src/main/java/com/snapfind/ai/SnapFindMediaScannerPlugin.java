@@ -6,6 +6,7 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.SharedPreferences;
 import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -74,6 +75,9 @@ public class SnapFindMediaScannerPlugin extends Plugin {
     private static SnapFindMediaScannerPlugin activeInstance = null;
     private ContentObserver screenshotObserver = null;
     private static final int MAX_TRACKED_URIS = 10000;
+    private static final String PENDING_PREFS = "snapfind_pending_screenshot_events";
+    private static final String PENDING_URIS_KEY = "pending_uris";
+    private static final String PENDING_LATEST_MARKER = "__SNAPFIND_LATEST__";
     private static final Map<String, Long> processedVersions = Collections.synchronizedMap(
         new LinkedHashMap<String, Long>(256, 0.75f, true) {
             @Override
@@ -145,6 +149,26 @@ public class SnapFindMediaScannerPlugin extends Plugin {
     public void load() {
         super.load();
         activeInstance = this;
+        drainPendingScreenshotEvents();
+    }
+
+    private void drainPendingScreenshotEvents() {
+        SharedPreferences prefs = getContext().getSharedPreferences(PENDING_PREFS, Context.MODE_PRIVATE);
+        java.util.Set<String> pending = new java.util.HashSet<>(
+                prefs.getStringSet(PENDING_URIS_KEY, java.util.Collections.emptySet())
+        );
+        if (pending.isEmpty()) return;
+
+        // Clear the durable queue before dispatch to avoid replaying the same event
+        // after a normal app restart. The native scanner re-queries MediaStore.
+        prefs.edit().remove(PENDING_URIS_KEY).apply();
+        for (String value : pending) {
+            if (PENDING_LATEST_MARKER.equals(value)) {
+                checkLatestScreenshot();
+            } else {
+                checkAndNotifyNewScreenshot(Uri.parse(value));
+            }
+        }
     }
 
     @PluginMethod
@@ -674,7 +698,18 @@ public class SnapFindMediaScannerPlugin extends Plugin {
             } else {
                 activeInstance.checkLatestScreenshot();
             }
+            return;
         }
+
+        // The foreground service can observe MediaStore while the Capacitor
+        // WebView/plugin is not loaded. Persist the event so it is processed
+        // when the app next initializes instead of silently dropping it.
+        SharedPreferences prefs = context.getSharedPreferences(PENDING_PREFS, Context.MODE_PRIVATE);
+        java.util.Set<String> pending = new java.util.HashSet<>(
+                prefs.getStringSet(PENDING_URIS_KEY, java.util.Collections.emptySet())
+        );
+        pending.add(uri != null ? uri.toString() : PENDING_LATEST_MARKER);
+        prefs.edit().putStringSet(PENDING_URIS_KEY, pending).apply();
     }
 
     private void checkAndNotifyNewScreenshot(Uri uri) {
