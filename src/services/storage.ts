@@ -393,13 +393,15 @@ export function saveStoredScreenshots(items: ScreenshotItem[]): void {
   for (const item of items) {
     const normalized = normalizeScreenshotItem(item);
     const itemHash = normalized.sha256Hash || normalized.hash || normalized.fileHash;
+    const itemOwner = normalized.user_id || normalized.userId || "guest";
+    const scopedHash = itemHash ? `${itemOwner}::${itemHash}` : "";
 
-    if (itemHash) {
-      if (seenHashes.has(itemHash)) {
+    if (scopedHash) {
+      if (seenHashes.has(scopedHash)) {
         // Skip duplicate hash record
         continue;
       }
-      seenHashes.add(itemHash);
+      seenHashes.add(scopedHash);
     }
 
     if (!uniqueItemsMap.has(normalized.id)) {
