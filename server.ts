@@ -3153,6 +3153,219 @@ app.delete("/api/notifications", async (req, res) => {
   }
 });
 
+// Google Play Developer API server-side verification. The service-account key must remain server-only.
+async function getGooglePlayAccessToken(): Promise<string> {
+  const rawCredentials = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
+  if (!rawCredentials) throw new Error("Google Play service account is not configured.");
+  const credentials = JSON.parse(rawCredentials);
+  if (!credentials.client_email || !credentials.private_key) {
+    throw new Error("Google Play service account JSON is missing client_email/private_key.");
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const jwtHeader = encode({ alg: "RS256", typ: "JWT" });
+  const jwtClaims = encode({
+    iss: credentials.client_email,
+    scope: "https://www.googleapis.com/auth/androidpublisher",
+    aud: credentials.token_uri || "https://oauth2.googleapis.com/token",
+    iat: nowSeconds,
+    exp: nowSeconds + 3600,
+  });
+  const unsignedJwt = `${jwtHeader}.${jwtClaims}`;
+  const signer = crypto.createSign("RSA-SHA256");
+  signer.update(unsignedJwt);
+  signer.end();
+  const assertion = `${unsignedJwt}.${signer.sign(String(credentials.private_key).replace(/\\n/g, "\n"), "base64url")}`;
+  const tokenResponse = await fetch(credentials.token_uri || "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }),
+  });
+  const tokenBody = await tokenResponse.json() as any;
+  if (!tokenResponse.ok || !tokenBody.access_token) {
+    throw new Error("Google Play authorization failed.");
+  }
+  return String(tokenBody.access_token);
+}
+
+async function googlePlayApiRequest(pathname: string, method: "GET" | "POST" = "GET", body?: unknown): Promise<any> {
+  const accessToken = await getGooglePlayAccessToken();
+  const response = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(process.env.GOOGLE_PLAY_PACKAGE_NAME || "")}/${pathname}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const data = await response.json().catch(() => ({})) as any;
+  if (!response.ok) {
+    console.error("[GooglePlay] Developer API rejected request:", response.status, data?.error?.status || "unknown");
+    throw new Error("Google Play purchase verification failed.");
+  }
+  return data;
+}
+
+async function verifyAndPersistGooglePlayPurchase(userId: string, productId: string, purchaseToken: string): Promise<any> {
+  if (!supabaseServer || !hasSupabaseServiceRole) {
+    throw new Error("Durable billing database is not configured.");
+  }
+  if (!process.env.GOOGLE_PLAY_PACKAGE_NAME) {
+    throw new Error("Google Play package name is not configured.");
+  }
+  const products: Record<string, { productId: string; basePlanId?: string; plan: "monthly" | "yearly" | "lifetime"; subscription: boolean }> = {
+    "snapfind_pro:pro-monthly": { productId: "snapfind_pro", basePlanId: "pro-monthly", plan: "monthly", subscription: true },
+    "snapfind_pro:pro-yearly": { productId: "snapfind_pro", basePlanId: "pro-yearly", plan: "yearly", subscription: true },
+    "snapfind_pro_lifetime": { productId: "snapfind_pro_lifetime", plan: "lifetime", subscription: false },
+  };
+  const expected = products[productId];
+  if (!expected || !purchaseToken || purchaseToken.length < 20) {
+    throw new Error("Unsupported Google Play product or purchase token.");
+  }
+
+  const { data: existingPurchase, error: existingPurchaseError } = await supabaseServer
+    .from("subscriptions")
+    .select("id,user_id")
+    .eq("provider", "google_play")
+    .eq("provider_subscription_id", purchaseToken)
+    .maybeSingle();
+  if (existingPurchaseError) throw new Error("Could not check whether this purchase token was previously used.");
+  if (existingPurchase && existingPurchase.user_id !== userId) {
+    throw new Error("This Google Play purchase is already linked to another account.");
+  }
+
+  let verified: any;
+  let expiryDate: Date;
+  let orderId = "";
+  let currencyCode = "USD";
+  let amountMicros = 0;
+  let autoRenewing = false;
+  let acknowledgementPending = false;
+  let isSandbox = false;
+
+  if (expected.subscription) {
+    verified = await googlePlayApiRequest(
+      `purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`,
+      "GET"
+    );
+    const lineItem = (verified.lineItems || []).find((item: any) =>
+      item.productId === expected.productId && item.offerDetails?.basePlanId === expected.basePlanId
+    );
+    const validStates = ["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD", "SUBSCRIPTION_STATE_CANCELED"];
+    expiryDate = new Date(lineItem?.expiryTime || 0);
+    if (!lineItem || !validStates.includes(String(verified.subscriptionState)) || !Number.isFinite(expiryDate.getTime()) || expiryDate.getTime() <= Date.now()) {
+      throw new Error("Google Play reports this subscription is not currently entitled.");
+    }
+    orderId = String(lineItem.latestSuccessfulOrderId || verified.latestOrderId || purchaseToken);
+    autoRenewing = Boolean(lineItem.autoRenewingPlan?.autoRenewEnabled);
+    currencyCode = String(lineItem.autoRenewingPlan?.recurringPrice?.currencyCode || "USD");
+    const recurringPrice = lineItem.autoRenewingPlan?.recurringPrice || {};
+    amountMicros = Math.round((Number(recurringPrice.units || 0) + Number(recurringPrice.nanos || 0) / 1e9) * 1e6);
+    acknowledgementPending = verified.acknowledgementState !== "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
+    isSandbox = Boolean(verified.testPurchase);
+  } else {
+    verified = await googlePlayApiRequest(
+      `purchases/products/${encodeURIComponent(expected.productId)}/tokens/${encodeURIComponent(purchaseToken)}`,
+      "GET"
+    );
+    if (Number(verified.purchaseState) !== 0) {
+      throw new Error("Google Play reports this one-time purchase is not purchased.");
+    }
+    orderId = String(verified.orderId || purchaseToken);
+    currencyCode = String(verified.priceCurrencyCode || "USD");
+    amountMicros = Number(verified.priceAmountMicros || 0);
+    expiryDate = new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000);
+    acknowledgementPending = Number(verified.acknowledgementState) !== 1;
+    isSandbox = Boolean(verified.purchaseType === 0);
+  }
+
+  const nowIso = new Date().toISOString();
+  const features = { ...PLAN_FEATURES_MAP[expected.plan] };
+  const { data: dbSubscription, error: subscriptionError } = await supabaseServer
+    .from("subscriptions")
+    .upsert({
+      user_id: userId,
+      plan: expected.plan,
+      status: "active",
+      provider: "google_play",
+      provider_customer_id: userId,
+      provider_subscription_id: purchaseToken,
+      current_period_start: verified.startTime || nowIso,
+      current_period_end: expiryDate.toISOString(),
+      cancel_at_period_end: !autoRenewing && expected.subscription,
+      product_id: expected.productId,
+      purchase_token: purchaseToken,
+      order_id: orderId,
+      platform: "android_google_play",
+      auto_renewing: autoRenewing,
+      price_currency_code: currencyCode,
+      price_amount_micros: amountMicros,
+      updated_at: nowIso,
+    }, { onConflict: "provider,provider_subscription_id" })
+    .select("id")
+    .single();
+  if (subscriptionError || !dbSubscription?.id) {
+    throw new Error(`Could not persist Google Play subscription: ${subscriptionError?.message || "missing database id"}`);
+  }
+
+  const { error: paymentError } = await supabaseServer
+    .from("payment_transactions")
+    .upsert({
+      user_id: userId,
+      provider: "google_play",
+      provider_transaction_id: orderId,
+      purchase_token: purchaseToken,
+      product_id: expected.productId,
+      amount: amountMicros / 1e6,
+      currency: currencyCode,
+      status: "succeeded",
+      is_sandbox: isSandbox,
+      metadata: { product_id: productId, subscription_id: dbSubscription.id },
+      updated_at: nowIso,
+    }, { onConflict: "provider,provider_transaction_id" });
+  if (paymentError) throw new Error(`Could not persist Google Play payment: ${paymentError.message}`);
+
+  const entitlement = {
+    user_id: userId,
+    plan: expected.plan,
+    is_founder: false,
+    founder_number: null,
+    tier: "Pro",
+    is_pro: true,
+    features,
+    max_screenshots: features.maxIndexedScreenshots,
+    can_cloud_sync: features.cloudSync,
+    can_ai_multimodal_search: features.advancedSearch,
+    priority_processing: features.priorityProcessing,
+    active_subscription_id: dbSubscription.id,
+    expires_at: expected.plan === "lifetime" ? null : expiryDate.toISOString(),
+    status: "active",
+    updated_at: nowIso,
+  };
+  const { error: entitlementError } = await supabaseServer
+    .from("user_entitlements")
+    .upsert(entitlement, { onConflict: "user_id" });
+  if (entitlementError) throw new Error(`Could not persist Google Play entitlement: ${entitlementError.message}`);
+
+  // Acknowledge only after subscription, payment, and entitlement rows are durable.
+  if (acknowledgementPending) {
+    const acknowledgePath = expected.subscription
+      ? `purchases/subscriptions/${encodeURIComponent(expected.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`
+      : `purchases/products/${encodeURIComponent(expected.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`;
+    try {
+      await googlePlayApiRequest(acknowledgePath, "POST", {});
+    } catch (ackError) {
+      console.error("[GooglePlay] Purchase persisted but acknowledgement is pending; retry acknowledgement:", ackError);
+      return { success: true, entitlement, acknowledgementPending: true, orderId };
+    }
+  }
+
+  return { success: true, entitlement, acknowledgementPending: false, orderId };
+}
+
 // Endpoint: Secure Google Play / Sandbox / General Purchase Verification
 app.post("/api/billing/verify-purchase", billingRateLimiter, async (req, res) => {
   try {
@@ -3176,6 +3389,20 @@ app.post("/api/billing/verify-purchase", billingRateLimiter, async (req, res) =>
       return res.status(400).json({
         success: false,
         error: "Missing required billing parameter (productId required).",
+      });
+    }
+
+    if (platform === "android_google_play") {
+      if (!purchaseToken || typeof purchaseToken !== "string") {
+        return res.status(400).json({ success: false, error: "Google Play purchase token is required." });
+      }
+      const verifiedPurchase = await verifyAndPersistGooglePlayPurchase(userId, String(productId), purchaseToken);
+      return res.status(200).json({
+        success: true,
+        orderId: verifiedPurchase.orderId,
+        entitlement: verifiedPurchase.entitlement,
+        acknowledgementPending: verifiedPurchase.acknowledgementPending,
+        message: "Google Play purchase verified and entitlement persisted.",
       });
     }
 
