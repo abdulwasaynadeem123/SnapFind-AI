@@ -14,3 +14,7 @@ coverage/
 **/build/
 local.properties
 .idea/
+
+# Runtime state and local test artifacts
+data/
+**/.vitest-tmp/

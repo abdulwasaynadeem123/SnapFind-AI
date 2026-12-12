@@ -63,13 +63,9 @@ class PaddleBillingServiceEngine {
     return new Promise((resolve) => {
       const existingScript = document.querySelector('script[src*="paddle.js"]');
       if (existingScript) {
-        existingScript.addEventListener("load", () => resolve(Boolean(window.Paddle)));
-        existingScript.addEventListener("error", () => resolve(false));
-        // If already loaded
-        if (window.Paddle) {
-          resolve(true);
-          return;
-        }
+        existingScript.addEventListener("load", () => resolve(Boolean(window.Paddle)), { once: true });
+        existingScript.addEventListener("error", () => resolve(false), { once: true });
+        return;
       }
 
       const script = document.createElement("script");
@@ -96,7 +92,7 @@ class PaddleBillingServiceEngine {
       return this.initializationPromise;
     }
 
-    this.initializationPromise = (async () => {
+    const initialization = (async () => {
       try {
         const config = await getPaddleConfig();
         this.activeConfig = config;
@@ -144,7 +140,10 @@ class PaddleBillingServiceEngine {
       }
     })();
 
-    return this.initializationPromise;
+    this.initializationPromise = initialization;
+    const initialized = await initialization;
+    if (!initialized) this.initializationPromise = null;
+    return initialized;
   }
 
   /**

@@ -5,6 +5,8 @@ import { StorageProvider } from "./storage/types";
 import { IndexedDBStorageProvider } from "./storage/IndexedDBStorageProvider";
 import { SQLiteStorageProvider } from "./storage/SQLiteStorageProvider";
 import { SyncEngine } from "./syncEngine";
+import { intelligentCache } from "./intelligentCache";
+import { searchCache } from "./searchCache";
 
 export { StorageManager, storageProvider, IndexedDBStorageProvider, SQLiteStorageProvider, SyncEngine };
 export type { StorageProvider };
@@ -360,15 +362,8 @@ export function clearUserCache(userId?: string): void {
   cachedUserProfile = null;
   try { localStorage.removeItem("snapfind_user_v1"); } catch {}
 
-  try {
-    const { intelligentCache } = require("./intelligentCache");
-    if (intelligentCache) intelligentCache.clearUserCache(userId);
-  } catch (e) {}
-
-  try {
-    const { searchCache } = require("./searchCache");
-    if (searchCache) searchCache.invalidateUser(userId);
-  } catch (e) {}
+  void intelligentCache.clearUserCache(userId);
+  searchCache.invalidateUser(userId);
 }
 
 export function loadStoredScreenshots(): ScreenshotItem[] {
@@ -535,10 +530,7 @@ export function clearUserSessionData(): void {
   } catch (e) {}
 
   // Invalidate in-memory query cache across accounts
-  try {
-    const { searchCache } = require("./searchCache");
-    if (searchCache) searchCache.invalidateUser();
-  } catch (e) {}
+  searchCache.invalidateUser();
 }
 
 export function loadSearchHistory(): SearchHistoryItem[] {
