@@ -48,8 +48,7 @@ export class IndexedDBStorageProvider implements StorageProvider {
       };
 
       request.onerror = () => {
-        console.warn("IndexedDB failed to open, falling back to local storage:", request.error);
-        resolve();
+        reject(request.error || new Error("IndexedDB failed to open."));
       };
     });
 
