@@ -462,7 +462,7 @@ class IncrementalIndexingEngine {
     existingScreenshots.forEach((item) => updatedScreenshotsMap.set(item.id, item));
 
     for (let i = resumeIndex; i < totalToProcess; i++) {
-      if ((i - startIndex) % 4 === 0) {
+      if ((i - resumeIndex) % 4 === 0) {
         await yieldToMainThread(0);
       }
 
@@ -956,9 +956,7 @@ class IncrementalIndexingEngine {
       return false;
     }
 
-    // Only record as tracked once accepted into active queue
-    indexedIds.add(candidateId);
-    this.saveIndexedImageIds(indexedIds);
+    // Queued items are tracked by ProcessingQueue. Persist indexed IDs only after successful storage.
 
     // Update last scan timestamp if candidate date is newer
     if (candidateModMs > 0) {
