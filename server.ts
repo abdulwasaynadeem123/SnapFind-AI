@@ -40,7 +40,7 @@ app.use((req, res, next) => {
 
   const cspDirectives = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' blob: https://accounts.google.com https://apis.google.com https://cdn.jsdelivr.net",
+    "script-src 'self' blob: https://accounts.google.com https://apis.google.com https://cdn.jsdelivr.net",
     "worker-src 'self' blob: data: https://cdn.jsdelivr.net",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
@@ -60,15 +60,18 @@ app.use((req, res, next) => {
     let isAllowedOrigin = false;
     try {
       const hostname = new URL(origin).hostname.toLowerCase();
-      isAllowedOrigin =
-        hostname === "localhost" ||
-        hostname === "127.0.0.1" ||
-        hostname === "0.0.0.0" ||
-        hostname === "ai.studio" ||
-        hostname.endsWith(".ai.studio") ||
-        hostname.endsWith(".run.app") ||
-        hostname === "google.com" ||
-        hostname.endsWith(".google.com");
+      const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || "")
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean);
+      const configuredMatch = configuredOrigins.includes(new URL(origin).origin);
+      const localDevelopmentOrigin =
+        process.env.NODE_ENV !== "production" &&
+        (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "0.0.0.0");
+      const trustedStudioOrigin =
+        new URL(origin).origin === "https://ai.studio" ||
+        new URL(origin).origin === "https://aistudio.google.com";
+      isAllowedOrigin = configuredMatch || localDevelopmentOrigin || trustedStudioOrigin;
     } catch {
       isAllowedOrigin = false;
     }
@@ -640,7 +643,7 @@ Extract and return ALL legible printed or handwritten text, numbers, codes, symb
 Do not summarize. Output only the extracted raw text.`;
 
       const response = await getAI().models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: process.env.GEMINI_MODEL || "gemini-3.1-flash-lite",
         contents: {
           parts: [
             { inlineData: { mimeType, data: cleanBase64 } },
