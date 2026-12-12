@@ -4383,7 +4383,10 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         status: "processing",
         payload: { event_id: effectiveEventId, event_type, occurred_at: occurred_at || null },
       });
-      if (reserveError && reserveError.code !== "23505") {
+      if (reserveError) {
+        if (reserveError.code === "23505") {
+          return res.status(409).json({ success: false, error: "Webhook event is already being processed; retry shortly." });
+        }
         console.error("[PaddleWebhook] Could not reserve webhook event:", reserveError.message);
         return res.status(503).json({ success: false, error: "Could not reserve webhook event." });
       }
@@ -4640,6 +4643,15 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       };
       serverEntitlements.set(userId, updatedEntitlement);
 
+      const { error: auditEventError } = await supabaseServer.from("subscription_events").upsert({
+        user_id: userId,
+        provider: "paddle",
+        event_type,
+        provider_event_id: effectiveEventId,
+        payload: { event_type, plan, amount: amountVal, currency, order_id: orderId, occurred_at: occurred_at || nowIso },
+      }, { onConflict: "provider,provider_event_id" });
+      if (auditEventError) throw new Error(`Could not persist subscription event: ${auditEventError.message}`);
+
       // D. Sync Entitlements and Profiles to Supabase
       await syncEntitlementToSupabase(updatedEntitlement);
 
@@ -4685,6 +4697,13 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         existingSub.updatedAt = nowIso;
         serverSubscriptions.set(subId, existingSub);
       }
+      if (subId) {
+        const { error: cancelPersistError } = await supabaseServer.from("subscriptions")
+          .update({ status: "canceled", updated_at: nowIso })
+          .eq("provider", "paddle")
+          .eq("provider_subscription_id", String(subId));
+        if (cancelPersistError) throw new Error(`Could not persist Paddle cancellation: ${cancelPersistError.message}`);
+      }
 
       const existingEnt = serverEntitlements.get(userId);
       if (existingEnt && !existingEnt.isFounder && existingEnt.plan !== "lifetime") {
@@ -4716,7 +4735,19 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       }
     }
 
-    // 6. Audit Trail Logging (Safe parameters only, zero secret data)
+    // 6. Persist subscription lifecycle event for auditability.
+    if (!isCompletedTransaction && !isSubscriptionActive) {
+      const { error: auditEventError } = await supabaseServer.from("subscription_events").upsert({
+        user_id: userId,
+        provider: "paddle",
+        event_type,
+        provider_event_id: effectiveEventId,
+        payload: { event_type, occurred_at: occurred_at || nowIso },
+      }, { onConflict: "provider,provider_event_id" });
+      if (auditEventError) throw new Error(`Could not persist subscription lifecycle event: ${auditEventError.message}`);
+    }
+
+    // 7. Audit Trail Logging (Safe parameters only, zero secret data)
     serverSubscriptionEvents.push({
       id: `evt_paddle_${effectiveEventId}`,
       userId,
