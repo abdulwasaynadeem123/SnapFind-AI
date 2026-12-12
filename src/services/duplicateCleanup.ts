@@ -69,7 +69,11 @@ export function findDuplicateGroups(
   targetUserId?: string
 ): DuplicateGroup[] {
   // Filter out already deleted/trashed items
-  const activeItems = screenshots.filter((s) => !s.isDeleted && !s.is_deleted);
+  const activeItems = screenshots.filter((s) => {
+    if (s.isDeleted || s.is_deleted) return false;
+    if (!targetUserId || targetUserId === "guest") return true;
+    return (s.user_id || s.userId || "guest") === targetUserId;
+  });
 
   // Group by user_id + content_hash (Level 1: Exact)
   const groupMap = new Map<string, ScreenshotItem[]>();
@@ -142,7 +146,7 @@ export function findDuplicateGroups(
       const itemB = unmappedItems[j];
       if (pHashGroupedIds.has(itemB.id)) continue;
       const userB = itemB.user_id || itemB.userId || "guest";
-      if (userA !== "guest" && userB !== "guest" && userA !== userB) continue;
+      if (userA !== userB) continue;
 
       const pHashB = itemB.perceptual_hash || itemB.perceptualHash || itemB.pHash || "";
       if (!pHashB || pHashB.length < 16) continue;
@@ -221,19 +225,15 @@ export async function cleanupDuplicateGroup(
   // Sync deletion with Supabase if configured
   if (isSupabaseConfigured && removedIds.length > 0) {
     try {
-      if (mode === "trash") {
-        await supabase
-          .from("screenshots")
-          .update({ is_deleted: true, deleted_at: nowIso })
-          .in("id", removedIds);
-      } else {
-        await supabase
-          .from("screenshots")
-          .delete()
-          .in("id", removedIds);
+      if (group.userId !== "guest") {
+        const result = mode === "trash"
+          ? await supabase.from("screenshots").update({ is_deleted: true, deleted_at: nowIso }).in("id", removedIds).eq("user_id", group.userId)
+          : await supabase.from("screenshots").delete().in("id", removedIds).eq("user_id", group.userId);
+        if (result.error) throw result.error;
       }
     } catch (e) {
-      console.warn("[DuplicateCleanup] Supabase sync warning:", e);
+      console.error("[DuplicateCleanup] Supabase sync failed after local update:", e);
+      throw new Error("Local duplicate cleanup completed, but cloud sync failed. Retry cloud sync before treating it as complete.");
     }
   }
 
@@ -293,20 +293,21 @@ export async function cleanupAllDuplicates(
   saveStoredScreenshots(updatedScreenshots);
 
   if (isSupabaseConfigured && allRemovedIds.length > 0) {
-    try {
-      if (mode === "trash") {
-        await supabase
-          .from("screenshots")
-          .update({ is_deleted: true, deleted_at: nowIso })
-          .in("id", allRemovedIds);
-      } else {
-        await supabase
-          .from("screenshots")
-          .delete()
-          .in("id", allRemovedIds);
+    const idsByUser = new Map<string, string[]>();
+    for (const group of groups) {
+      if (group.userId === "guest") continue;
+      const ids = idsByUser.get(group.userId) || [];
+      ids.push(...group.duplicateItems.map((item) => item.id));
+      idsByUser.set(group.userId, ids);
+    }
+    for (const [userId, ids] of idsByUser) {
+      const result = mode === "trash"
+        ? await supabase.from("screenshots").update({ is_deleted: true, deleted_at: nowIso }).in("id", ids).eq("user_id", userId)
+        : await supabase.from("screenshots").delete().in("id", ids).eq("user_id", userId);
+      if (result.error) {
+        console.error("[DuplicateCleanup] Supabase batch sync failed:", result.error);
+        throw new Error("Local duplicate cleanup completed, but cloud sync failed. Retry cloud sync before treating it as complete.");
       }
-    } catch (e) {
-      console.warn("[DuplicateCleanup] Supabase batch delete warning:", e);
     }
   }
 

@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     email TEXT UNIQUE NOT NULL,
     avatar_url TEXT,
     storage_limit_mb INTEGER NOT NULL DEFAULT 5000,
-    is_pro BOOLEAN NOT NULL DEFAULT TRUE
+    is_pro BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- Enable RLS on profiles
@@ -1085,3 +1085,49 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth;
 
 REVOKE ALL ON FUNCTION public.claim_founder_seat_atomic(TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.claim_founder_seat_atomic(TEXT, TEXT) TO service_role;
+
+
+-- 12. Durable billing records for serverless deployments.
+-- Writes are intended for the server-side service role; clients may only read their own rows.
+CREATE TABLE IF NOT EXISTS public.payment_transactions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    provider_transaction_id TEXT NOT NULL,
+    purchase_token TEXT,
+    product_id TEXT NOT NULL,
+    amount NUMERIC NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    status TEXT NOT NULL DEFAULT 'pending',
+    is_sandbox BOOLEAN NOT NULL DEFAULT FALSE,
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT payment_transactions_provider_txn_unique UNIQUE (provider, provider_transaction_id)
+);
+CREATE INDEX IF NOT EXISTS idx_payment_transactions_user_created
+    ON public.payment_transactions(user_id, created_at DESC);
+ALTER TABLE public.payment_transactions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Users can select own payment transactions" ON public.payment_transactions;
+CREATE POLICY "Users can select own payment transactions"
+    ON public.payment_transactions FOR SELECT TO authenticated
+    USING ((SELECT auth.uid()) = user_id);
+
+CREATE TABLE IF NOT EXISTS public.billing_webhook_events (
+    event_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'processing'
+        CHECK (status IN ('processing', 'processed', 'ignored', 'failed')),
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    processed_at TIMESTAMPTZ,
+    error_message TEXT
+);
+ALTER TABLE public.billing_webhook_events ENABLE ROW LEVEL SECURITY;
+-- No client policies: webhook event records are server-only.
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_subscriptions_provider_external_id
+    ON public.subscriptions(provider, provider_subscription_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_events_provider_event_id
+    ON public.subscription_events(provider, provider_event_id);

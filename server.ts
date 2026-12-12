@@ -40,7 +40,7 @@ app.use((req, res, next) => {
 
   const cspDirectives = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' blob: https://accounts.google.com https://apis.google.com https://cdn.jsdelivr.net",
+    "script-src 'self' blob: https://accounts.google.com https://apis.google.com https://cdn.jsdelivr.net",
     "worker-src 'self' blob: data: https://cdn.jsdelivr.net",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
@@ -60,15 +60,18 @@ app.use((req, res, next) => {
     let isAllowedOrigin = false;
     try {
       const hostname = new URL(origin).hostname.toLowerCase();
-      isAllowedOrigin =
-        hostname === "localhost" ||
-        hostname === "127.0.0.1" ||
-        hostname === "0.0.0.0" ||
-        hostname === "ai.studio" ||
-        hostname.endsWith(".ai.studio") ||
-        hostname.endsWith(".run.app") ||
-        hostname === "google.com" ||
-        hostname.endsWith(".google.com");
+      const configuredOrigins = (process.env.CORS_ALLOWED_ORIGINS || "")
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean);
+      const configuredMatch = configuredOrigins.includes(new URL(origin).origin);
+      const localDevelopmentOrigin =
+        process.env.NODE_ENV !== "production" &&
+        (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "0.0.0.0");
+      const trustedStudioOrigin =
+        new URL(origin).origin === "https://ai.studio" ||
+        new URL(origin).origin === "https://aistudio.google.com";
+      isAllowedOrigin = configuredMatch || localDevelopmentOrigin || trustedStudioOrigin;
     } catch {
       isAllowedOrigin = false;
     }
@@ -640,7 +643,7 @@ Extract and return ALL legible printed or handwritten text, numbers, codes, symb
 Do not summarize. Output only the extracted raw text.`;
 
       const response = await getAI().models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: process.env.GEMINI_MODEL || "gemini-3.1-flash-lite",
         contents: {
           parts: [
             { inlineData: { mimeType, data: cleanBase64 } },
@@ -2818,6 +2821,53 @@ app.post("/api/admin/payment-requests/:id/approve", adminRateLimiter, async (req
     };
     serverPayments.set(paymentRecord.id, paymentRecord);
 
+    if (supabaseServer && hasSupabaseServiceRole) {
+      const providerTransactionId = String(targetRequest.transaction_id || targetRequest.transactionId || requestId);
+      const { data: persistedManualSubscription, error: manualSubscriptionError } = await supabaseServer
+        .from("subscriptions")
+        .upsert({
+          user_id: userId,
+          plan: "lifetime",
+          status: "active",
+          provider: "manual",
+          provider_customer_id: userId,
+          provider_subscription_id: `manual_${requestId}`,
+          current_period_start: nowIso,
+          current_period_end: new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000).toISOString(),
+          cancel_at_period_end: false,
+          product_id: "snapfind_pro_lifetime",
+          order_id: providerTransactionId,
+          platform: "manual",
+          auto_renewing: false,
+          price_currency_code: "PKR",
+          price_amount_micros: 5999000000,
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_subscription_id" })
+        .select("id")
+        .single();
+      if (manualSubscriptionError || !persistedManualSubscription?.id) {
+        throw new Error(`Could not persist manual subscription: ${manualSubscriptionError?.message || "missing database id"}`);
+      }
+      updatedEntitlement.activeSubscriptionId = persistedManualSubscription.id;
+      const { error: manualPaymentError } = await supabaseServer
+        .from("payment_transactions")
+        .upsert({
+          user_id: userId,
+          provider: "manual",
+          provider_transaction_id: providerTransactionId,
+          product_id: "snapfind_pro_lifetime",
+          amount: 5999,
+          currency: "PKR",
+          status: "succeeded",
+          is_sandbox: false,
+          metadata: { payment_request_id: requestId, payment_method: targetRequest.payment_method || targetRequest.paymentMethod || "manual" },
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_transaction_id" });
+      if (manualPaymentError) throw new Error(`Could not persist manual payment: ${manualPaymentError.message}`);
+    } else if (process.env.NODE_ENV === "production") {
+      throw new Error("Durable billing database is required to approve payments in production.");
+    }
+
     serverSubscriptionEvents.push({
       id: `evt_manual_${Date.now()}`,
       userId,
@@ -2856,7 +2906,7 @@ app.post("/api/admin/payment-requests/:id/approve", adminRateLimiter, async (req
     // Sync to Supabase if configured
     if (supabaseServer) {
       try {
-        await supabaseServer
+        const { error: requestUpdateError } = await supabaseServer
           .from("payment_requests")
           .update({
             status: "approved",
@@ -2864,7 +2914,9 @@ app.post("/api/admin/payment-requests/:id/approve", adminRateLimiter, async (req
             verified_by: verifier,
             updated_at: nowIso,
           })
-          .eq("id", requestId);
+          .eq("id", requestId)
+          .eq("user_id", userId);
+        if (requestUpdateError) throw requestUpdateError;
 
         await syncEntitlementToSupabase(updatedEntitlement);
 
@@ -3101,6 +3153,219 @@ app.delete("/api/notifications", async (req, res) => {
   }
 });
 
+// Google Play Developer API server-side verification. The service-account key must remain server-only.
+async function getGooglePlayAccessToken(): Promise<string> {
+  const rawCredentials = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON;
+  if (!rawCredentials) throw new Error("Google Play service account is not configured.");
+  const credentials = JSON.parse(rawCredentials);
+  if (!credentials.client_email || !credentials.private_key) {
+    throw new Error("Google Play service account JSON is missing client_email/private_key.");
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const jwtHeader = encode({ alg: "RS256", typ: "JWT" });
+  const jwtClaims = encode({
+    iss: credentials.client_email,
+    scope: "https://www.googleapis.com/auth/androidpublisher",
+    aud: credentials.token_uri || "https://oauth2.googleapis.com/token",
+    iat: nowSeconds,
+    exp: nowSeconds + 3600,
+  });
+  const unsignedJwt = `${jwtHeader}.${jwtClaims}`;
+  const signer = crypto.createSign("RSA-SHA256");
+  signer.update(unsignedJwt);
+  signer.end();
+  const assertion = `${unsignedJwt}.${signer.sign(String(credentials.private_key).replace(/\\n/g, "\n"), "base64url")}`;
+  const tokenResponse = await fetch(credentials.token_uri || "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }),
+  });
+  const tokenBody = await tokenResponse.json() as any;
+  if (!tokenResponse.ok || !tokenBody.access_token) {
+    throw new Error("Google Play authorization failed.");
+  }
+  return String(tokenBody.access_token);
+}
+
+async function googlePlayApiRequest(pathname: string, method: "GET" | "POST" = "GET", body?: unknown): Promise<any> {
+  const accessToken = await getGooglePlayAccessToken();
+  const response = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(process.env.GOOGLE_PLAY_PACKAGE_NAME || "")}/${pathname}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const data = await response.json().catch(() => ({})) as any;
+  if (!response.ok) {
+    console.error("[GooglePlay] Developer API rejected request:", response.status, data?.error?.status || "unknown");
+    throw new Error("Google Play purchase verification failed.");
+  }
+  return data;
+}
+
+async function verifyAndPersistGooglePlayPurchase(userId: string, productId: string, purchaseToken: string): Promise<any> {
+  if (!supabaseServer || !hasSupabaseServiceRole) {
+    throw new Error("Durable billing database is not configured.");
+  }
+  if (!process.env.GOOGLE_PLAY_PACKAGE_NAME) {
+    throw new Error("Google Play package name is not configured.");
+  }
+  const products: Record<string, { productId: string; basePlanId?: string; plan: "monthly" | "yearly" | "lifetime"; subscription: boolean }> = {
+    "snapfind_pro:pro-monthly": { productId: "snapfind_pro", basePlanId: "pro-monthly", plan: "monthly", subscription: true },
+    "snapfind_pro:pro-yearly": { productId: "snapfind_pro", basePlanId: "pro-yearly", plan: "yearly", subscription: true },
+    "snapfind_pro_lifetime": { productId: "snapfind_pro_lifetime", plan: "lifetime", subscription: false },
+  };
+  const expected = products[productId];
+  if (!expected || !purchaseToken || purchaseToken.length < 20) {
+    throw new Error("Unsupported Google Play product or purchase token.");
+  }
+
+  const { data: existingPurchase, error: existingPurchaseError } = await supabaseServer
+    .from("subscriptions")
+    .select("id,user_id")
+    .eq("provider", "google_play")
+    .eq("provider_subscription_id", purchaseToken)
+    .maybeSingle();
+  if (existingPurchaseError) throw new Error("Could not check whether this purchase token was previously used.");
+  if (existingPurchase && existingPurchase.user_id !== userId) {
+    throw new Error("This Google Play purchase is already linked to another account.");
+  }
+
+  let verified: any;
+  let expiryDate: Date;
+  let orderId = "";
+  let currencyCode = "USD";
+  let amountMicros = 0;
+  let autoRenewing = false;
+  let acknowledgementPending = false;
+  let isSandbox = false;
+
+  if (expected.subscription) {
+    verified = await googlePlayApiRequest(
+      `purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`,
+      "GET"
+    );
+    const lineItem = (verified.lineItems || []).find((item: any) =>
+      item.productId === expected.productId && item.offerDetails?.basePlanId === expected.basePlanId
+    );
+    const validStates = ["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD", "SUBSCRIPTION_STATE_CANCELED"];
+    expiryDate = new Date(lineItem?.expiryTime || 0);
+    if (!lineItem || !validStates.includes(String(verified.subscriptionState)) || !Number.isFinite(expiryDate.getTime()) || expiryDate.getTime() <= Date.now()) {
+      throw new Error("Google Play reports this subscription is not currently entitled.");
+    }
+    orderId = String(lineItem.latestSuccessfulOrderId || verified.latestOrderId || purchaseToken);
+    autoRenewing = Boolean(lineItem.autoRenewingPlan?.autoRenewEnabled);
+    currencyCode = String(lineItem.autoRenewingPlan?.recurringPrice?.currencyCode || "USD");
+    const recurringPrice = lineItem.autoRenewingPlan?.recurringPrice || {};
+    amountMicros = Math.round((Number(recurringPrice.units || 0) + Number(recurringPrice.nanos || 0) / 1e9) * 1e6);
+    acknowledgementPending = verified.acknowledgementState !== "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
+    isSandbox = Boolean(verified.testPurchase);
+  } else {
+    verified = await googlePlayApiRequest(
+      `purchases/products/${encodeURIComponent(expected.productId)}/tokens/${encodeURIComponent(purchaseToken)}`,
+      "GET"
+    );
+    if (Number(verified.purchaseState) !== 0) {
+      throw new Error("Google Play reports this one-time purchase is not purchased.");
+    }
+    orderId = String(verified.orderId || purchaseToken);
+    currencyCode = String(verified.priceCurrencyCode || "USD");
+    amountMicros = Number(verified.priceAmountMicros || 0);
+    expiryDate = new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000);
+    acknowledgementPending = Number(verified.acknowledgementState) !== 1;
+    isSandbox = Boolean(verified.purchaseType === 0);
+  }
+
+  const nowIso = new Date().toISOString();
+  const features = { ...PLAN_FEATURES_MAP[expected.plan] };
+  const { data: dbSubscription, error: subscriptionError } = await supabaseServer
+    .from("subscriptions")
+    .upsert({
+      user_id: userId,
+      plan: expected.plan,
+      status: "active",
+      provider: "google_play",
+      provider_customer_id: userId,
+      provider_subscription_id: purchaseToken,
+      current_period_start: verified.startTime || nowIso,
+      current_period_end: expiryDate.toISOString(),
+      cancel_at_period_end: !autoRenewing && expected.subscription,
+      product_id: expected.productId,
+      purchase_token: purchaseToken,
+      order_id: orderId,
+      platform: "android_google_play",
+      auto_renewing: autoRenewing,
+      price_currency_code: currencyCode,
+      price_amount_micros: amountMicros,
+      updated_at: nowIso,
+    }, { onConflict: "provider,provider_subscription_id" })
+    .select("id")
+    .single();
+  if (subscriptionError || !dbSubscription?.id) {
+    throw new Error(`Could not persist Google Play subscription: ${subscriptionError?.message || "missing database id"}`);
+  }
+
+  const { error: paymentError } = await supabaseServer
+    .from("payment_transactions")
+    .upsert({
+      user_id: userId,
+      provider: "google_play",
+      provider_transaction_id: orderId,
+      purchase_token: purchaseToken,
+      product_id: expected.productId,
+      amount: amountMicros / 1e6,
+      currency: currencyCode,
+      status: "succeeded",
+      is_sandbox: isSandbox,
+      metadata: { product_id: productId, subscription_id: dbSubscription.id },
+      updated_at: nowIso,
+    }, { onConflict: "provider,provider_transaction_id" });
+  if (paymentError) throw new Error(`Could not persist Google Play payment: ${paymentError.message}`);
+
+  const entitlement = {
+    user_id: userId,
+    plan: expected.plan,
+    is_founder: false,
+    founder_number: null,
+    tier: "Pro",
+    is_pro: true,
+    features,
+    max_screenshots: features.maxIndexedScreenshots,
+    can_cloud_sync: features.cloudSync,
+    can_ai_multimodal_search: features.advancedSearch,
+    priority_processing: features.priorityProcessing,
+    active_subscription_id: dbSubscription.id,
+    expires_at: expected.plan === "lifetime" ? null : expiryDate.toISOString(),
+    status: "active",
+    updated_at: nowIso,
+  };
+  const { error: entitlementError } = await supabaseServer
+    .from("user_entitlements")
+    .upsert(entitlement, { onConflict: "user_id" });
+  if (entitlementError) throw new Error(`Could not persist Google Play entitlement: ${entitlementError.message}`);
+
+  // Acknowledge only after subscription, payment, and entitlement rows are durable.
+  if (acknowledgementPending) {
+    const acknowledgePath = expected.subscription
+      ? `purchases/subscriptions/${encodeURIComponent(expected.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`
+      : `purchases/products/${encodeURIComponent(expected.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`;
+    try {
+      await googlePlayApiRequest(acknowledgePath, "POST", {});
+    } catch (ackError) {
+      console.error("[GooglePlay] Purchase persisted but acknowledgement is pending; retry acknowledgement:", ackError);
+      return { success: true, entitlement, acknowledgementPending: true, orderId };
+    }
+  }
+
+  return { success: true, entitlement, acknowledgementPending: false, orderId };
+}
+
 // Endpoint: Secure Google Play / Sandbox / General Purchase Verification
 app.post("/api/billing/verify-purchase", billingRateLimiter, async (req, res) => {
   try {
@@ -3124,6 +3389,20 @@ app.post("/api/billing/verify-purchase", billingRateLimiter, async (req, res) =>
       return res.status(400).json({
         success: false,
         error: "Missing required billing parameter (productId required).",
+      });
+    }
+
+    if (platform === "android_google_play") {
+      if (!purchaseToken || typeof purchaseToken !== "string") {
+        return res.status(400).json({ success: false, error: "Google Play purchase token is required." });
+      }
+      const verifiedPurchase = await verifyAndPersistGooglePlayPurchase(userId, String(productId), purchaseToken);
+      return res.status(200).json({
+        success: true,
+        orderId: verifiedPurchase.orderId,
+        entitlement: verifiedPurchase.entitlement,
+        acknowledgementPending: verifiedPurchase.acknowledgementPending,
+        message: "Google Play purchase verified and entitlement persisted.",
       });
     }
 
@@ -4312,6 +4591,7 @@ app.get("/api/billing/paddle-config", (req, res) => {
 // Endpoint: Secure Paddle Payment Webhook (POST /api/payments/paddle/webhook)
 app.post("/api/payments/paddle/webhook", async (req, res) => {
   const startTime = Date.now();
+  let reservedWebhookEventId: string | null = null;
 
   // 1. Retrieve secret key strictly from server-side environment variables (PADDLE_WEBHOOK_SECRET preferred)
   const webhookSecret =
@@ -4350,16 +4630,49 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
     }
 
     // Determine an authoritative unique event identifier for idempotency
-    const effectiveEventId = event_id || data?.id || `evt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    if (typeof event_id !== "string" || !event_id.trim()) {
+      return res.status(400).json({ success: false, error: "Paddle event_id is required for idempotent processing." });
+    }
+    const effectiveEventId = event_id.trim();
 
-    // 3. Idempotency Check: Reject duplicates to prevent duplicate grants, double seats, or state corruption
-    if (processedPaddleEvents.has(effectiveEventId)) {
-      console.log(`[PaddleWebhook] Idempotent skip: Event ${effectiveEventId} (${event_type}) has already been processed.`);
-      return res.status(200).json({
-        success: true,
-        message: "Webhook event already processed (idempotent duplicate).",
-        eventId: effectiveEventId,
+    // Vercel instances are ephemeral: reserve and deduplicate events in Postgres before granting anything.
+    if (!supabaseServer || !hasSupabaseServiceRole) {
+      return res.status(503).json({ success: false, error: "Durable billing storage is unavailable; webhook was not processed." });
+    }
+    const { data: priorEvent, error: priorEventError } = await supabaseServer
+      .from("billing_webhook_events")
+      .select("status")
+      .eq("event_id", effectiveEventId)
+      .maybeSingle();
+    if (priorEventError) {
+      console.error("[PaddleWebhook] Could not check durable event idempotency:", priorEventError.message);
+      return res.status(503).json({ success: false, error: "Could not verify webhook idempotency." });
+    }
+    if (priorEvent && ["processed", "ignored"].includes(String(priorEvent.status))) {
+      return res.status(200).json({ success: true, message: "Webhook event already handled.", eventId: effectiveEventId });
+    }
+    if (priorEvent && priorEvent.status === "processing") {
+      return res.status(409).json({ success: false, error: "Webhook event is already being processed; retry shortly." });
+    }
+    if (!priorEvent) {
+      const { error: reserveError } = await supabaseServer.from("billing_webhook_events").insert({
+        event_id: effectiveEventId,
+        provider: "paddle",
+        event_type,
+        status: "processing",
+        payload: { event_id: effectiveEventId, event_type, occurred_at: occurred_at || null },
       });
+      if (reserveError) {
+        if (reserveError.code === "23505") {
+          return res.status(409).json({ success: false, error: "Webhook event is already being processed; retry shortly." });
+        }
+        console.error("[PaddleWebhook] Could not reserve webhook event:", reserveError.message);
+        return res.status(503).json({ success: false, error: "Could not reserve webhook event." });
+      }
+    }
+    reservedWebhookEventId = effectiveEventId;
+    if (processedPaddleEvents.has(effectiveEventId)) {
+      return res.status(200).json({ success: true, message: "Webhook event already processed.", eventId: effectiveEventId });
     }
 
     console.log(`[PaddleWebhook] Processing verified event: ${event_type} | Event ID: ${effectiveEventId}`);
@@ -4401,43 +4714,35 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       }
     }
 
-    if (!userId) {
-      userId = `paddle_user_${data?.customer_id || Date.now()}`;
+    if (typeof userId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) {
+      await supabaseServer.from("billing_webhook_events")
+        .update({ status: "ignored", processed_at: new Date().toISOString(), error_message: "Could not map Paddle customer to a SnapFind account." })
+        .eq("event_id", effectiveEventId);
+      return res.status(200).json({ success: true, ignored: true, message: "Customer could not be mapped to an account; no entitlement granted." });
     }
 
-    // Determine plan type from item description, custom data, price ID, or transaction amount
-    const priceDescription = (data?.items?.[0]?.price?.description || data?.items?.[0]?.price?.name || "").toLowerCase();
-    const customPlan = (customData.plan || customData.planType || "").toLowerCase();
+    // Plan is determined only by server-configured Paddle Price IDs.
+    // Never infer entitlements from user-controlled custom_data, descriptions, or transaction amounts.
     const priceId = data?.items?.[0]?.price?.id || data?.items?.[0]?.price_id || "";
-    const founderPriceId = process.env.PADDLE_PRICE_ID_FOUNDER || process.env.VITE_PADDLE_PRICE_ID_FOUNDER || "";
-    const amountVal = parseFloat(data?.details?.totals?.total || data?.items?.[0]?.price?.unit_price?.amount || "0");
-    const currency = data?.currency_code || data?.details?.totals?.currency_code || "PKR";
-
-    let plan: "monthly" | "yearly" | "lifetime" | "founder" = "monthly";
-    if (
-      customPlan === "founder" ||
-      priceDescription.includes("founder") ||
-      (founderPriceId && priceId === founderPriceId) ||
-      amountVal === 4999
-    ) {
-      plan = "founder";
-    } else if (
-      customPlan === "lifetime" ||
-      priceDescription.includes("lifetime") ||
-      amountVal >= 5500 ||
-      (currency === "USD" && amountVal >= 18)
-    ) {
-      plan = "lifetime";
-    } else if (
-      customPlan === "yearly" ||
-      priceDescription.includes("year") ||
-      amountVal >= 1800 ||
-      (currency === "USD" && amountVal >= 6)
-    ) {
-      plan = "yearly";
-    } else {
-      plan = "monthly";
+    const amountVal = Number(data?.details?.totals?.total || data?.items?.[0]?.price?.unit_price?.amount || "0");
+    const currency = data?.currency_code || data?.details?.totals?.currency_code || "USD";
+    const configuredPricePlans: Array<[string, "monthly" | "yearly" | "lifetime" | "founder"]> = [
+      [process.env.PADDLE_PRICE_ID_MONTHLY || process.env.VITE_PADDLE_PRICE_ID_MONTHLY || "", "monthly"],
+      [process.env.PADDLE_PRICE_ID_YEARLY || process.env.VITE_PADDLE_PRICE_ID_YEARLY || "", "yearly"],
+      [process.env.PADDLE_PRICE_ID_LIFETIME || process.env.VITE_PADDLE_PRICE_ID_LIFETIME || "", "lifetime"],
+      [process.env.PADDLE_PRICE_ID_FOUNDER || process.env.VITE_PADDLE_PRICE_ID_FOUNDER || "", "founder"],
+    ];
+    const planEntry = configuredPricePlans.find(([configuredId]) => configuredId && configuredId === priceId);
+    const isTerminationWebhook = [
+      "subscription.canceled", "subscription.past_due", "subscription.paused", "subscription_cancelled",
+    ].includes(event_type);
+    if (!planEntry && !isTerminationWebhook) {
+      await supabaseServer.from("billing_webhook_events")
+        .update({ status: "ignored", processed_at: new Date().toISOString(), error_message: "Unconfigured Paddle price ID." })
+        .eq("event_id", effectiveEventId);
+      return res.status(200).json({ success: true, ignored: true, message: "Unconfigured price ID; no entitlement granted." });
     }
+    const plan: "monthly" | "yearly" | "lifetime" | "founder" = planEntry?.[1] || "monthly";
 
     // 5. Handle Paddle Event Types
     const isCompletedTransaction =
@@ -4501,6 +4806,13 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         });
       }
 
+      if (plan === "founder" && !assignedFounderNumber) {
+        await supabaseServer.from("billing_webhook_events")
+          .update({ status: "ignored", processed_at: new Date().toISOString(), error_message: "Founder price received without an existing verified founder seat." })
+          .eq("event_id", effectiveEventId);
+        return res.status(200).json({ success: true, ignored: true, message: "No verified founder seat exists; no founder entitlement granted." });
+      }
+
       // A. Update Subscription Record
       const subscriptionRecord = {
         id: subId,
@@ -4524,6 +4836,33 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       };
       serverSubscriptions.set(subId, subscriptionRecord);
 
+      const providerSubscriptionId = String(data?.subscription_id || `paddle_transaction_${orderId}`);
+      const { data: persistedSubscription, error: subscriptionPersistError } = await supabaseServer
+        .from("subscriptions")
+        .upsert({
+          user_id: userId,
+          plan: isCompletedTransaction ? plan : plan,
+          status: "active",
+          provider: "paddle",
+          provider_customer_id: data?.customer_id || null,
+          provider_subscription_id: providerSubscriptionId,
+          current_period_start: data?.current_billing_period?.starts_at || nowIso,
+          current_period_end: expiryDate.toISOString(),
+          cancel_at_period_end: Boolean(data?.scheduled_change?.action === "cancel"),
+          product_id: `snapfind_pro_${plan}`,
+          order_id: orderId,
+          platform: "web_paddle",
+          auto_renewing: plan !== "lifetime" && plan !== "founder",
+          price_currency_code: currency,
+          price_amount_micros: Math.round(amountVal * 1000000),
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_subscription_id" })
+        .select("id")
+        .single();
+      if (subscriptionPersistError || !persistedSubscription?.id) {
+        throw new Error(`Could not persist Paddle subscription: ${subscriptionPersistError?.message || "missing database id"}`);
+      }
+
       // B. Update Payment Transaction Record
       const paymentRecord = {
         id: paymentId,
@@ -4541,6 +4880,21 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         updatedAt: nowIso,
       };
       serverPayments.set(paymentId, paymentRecord);
+      const { error: paymentPersistError } = await supabaseServer
+        .from("payment_transactions")
+        .upsert({
+          user_id: userId,
+          provider: "paddle",
+          provider_transaction_id: String(orderId),
+          product_id: `snapfind_pro_${plan}`,
+          amount: amountVal,
+          currency,
+          status: "succeeded",
+          is_sandbox: process.env.PADDLE_ENVIRONMENT === "sandbox",
+          metadata: { event_id: effectiveEventId, provider_subscription_id: providerSubscriptionId },
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_transaction_id" });
+      if (paymentPersistError) throw new Error(`Could not persist Paddle payment: ${paymentPersistError.message}`);
 
       // C. Update Authoritative Entitlement Record
       const existingEnt = serverEntitlements.get(userId);
@@ -4562,7 +4916,7 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         canCloudSync: true,
         canAiMultimodalSearch: true,
         priorityProcessing: true,
-        activeSubscriptionId: subId,
+        activeSubscriptionId: persistedSubscription.id,
         productId: `snapfind_pro_${plan}`,
         expiresAt: expiryDate.toISOString(),
         autoRenewing: plan !== "lifetime" && plan !== "founder",
@@ -4571,10 +4925,17 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       };
       serverEntitlements.set(userId, updatedEntitlement);
 
+      const { error: auditEventError } = await supabaseServer.from("subscription_events").upsert({
+        user_id: userId,
+        provider: "paddle",
+        event_type,
+        provider_event_id: effectiveEventId,
+        payload: { event_type, plan, amount: amountVal, currency, order_id: orderId, occurred_at: occurred_at || nowIso },
+      }, { onConflict: "provider,provider_event_id" });
+      if (auditEventError) throw new Error(`Could not persist subscription event: ${auditEventError.message}`);
+
       // D. Sync Entitlements and Profiles to Supabase
-      syncEntitlementToSupabase(updatedEntitlement).catch((err) => {
-        console.warn("[PaddleWebhook] Supabase sync error:", err);
-      });
+      await syncEntitlementToSupabase(updatedEntitlement);
 
       // E. Generate in-app user notification
       const notifId = `notif_paddle_${effectiveEventId}`;
@@ -4618,6 +4979,13 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         existingSub.updatedAt = nowIso;
         serverSubscriptions.set(subId, existingSub);
       }
+      if (subId) {
+        const { error: cancelPersistError } = await supabaseServer.from("subscriptions")
+          .update({ status: "canceled", updated_at: nowIso })
+          .eq("provider", "paddle")
+          .eq("provider_subscription_id", String(subId));
+        if (cancelPersistError) throw new Error(`Could not persist Paddle cancellation: ${cancelPersistError.message}`);
+      }
 
       const existingEnt = serverEntitlements.get(userId);
       if (existingEnt && !existingEnt.isFounder && existingEnt.plan !== "lifetime") {
@@ -4649,7 +5017,19 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       }
     }
 
-    // 6. Audit Trail Logging (Safe parameters only, zero secret data)
+    // 6. Persist subscription lifecycle event for auditability.
+    if (!isCompletedTransaction && !isSubscriptionActive) {
+      const { error: auditEventError } = await supabaseServer.from("subscription_events").upsert({
+        user_id: userId,
+        provider: "paddle",
+        event_type,
+        provider_event_id: effectiveEventId,
+        payload: { event_type, occurred_at: occurred_at || nowIso },
+      }, { onConflict: "provider,provider_event_id" });
+      if (auditEventError) throw new Error(`Could not persist subscription lifecycle event: ${auditEventError.message}`);
+    }
+
+    // 7. Audit Trail Logging (Safe parameters only, zero secret data)
     serverSubscriptionEvents.push({
       id: `evt_paddle_${effectiveEventId}`,
       userId,
@@ -4666,7 +5046,11 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       createdAt: nowIso,
     });
 
-    // 7. Mark event as processed (Idempotency) & persist disk state
+    // 7. Persist the durable idempotency completion marker before acknowledging Paddle.
+    const { error: eventCompleteError } = await supabaseServer.from("billing_webhook_events")
+      .update({ status: "processed", processed_at: new Date().toISOString(), error_message: null })
+      .eq("event_id", effectiveEventId);
+    if (eventCompleteError) throw new Error(`Could not mark Paddle event processed: ${eventCompleteError.message}`);
     processedPaddleEvents.add(effectiveEventId);
     saveBillingStateToDisk();
 
@@ -4680,6 +5064,11 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
     });
   } catch (err: any) {
     console.error("[PaddleWebhook] Internal processing exception:", err?.message || err);
+    if (reservedWebhookEventId && supabaseServer) {
+      await supabaseServer.from("billing_webhook_events")
+        .update({ status: "failed", error_message: String(err?.message || "Processing failed").slice(0, 500) })
+        .eq("event_id", reservedWebhookEventId);
+    }
     return res.status(500).json({
       success: false,
       error: "Internal server error while processing webhook.",
