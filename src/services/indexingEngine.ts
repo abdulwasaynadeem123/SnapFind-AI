@@ -836,7 +836,7 @@ class IncrementalIndexingEngine {
       processedCount++;
 
       // Controlled batching: persist batch every 3 items or at the end to keep UI responsive
-      if (processedCount % 3 === 0 || processedCount === totalToProcess) {
+      if (processedCount % 3 === 0 || processedCount === totalToProcess || this.isPaused) {
         saveStoredScreenshotsBatch([newItem]);
         this.saveIndexedImageIds(indexedIds);
         this.savePersistedState({
