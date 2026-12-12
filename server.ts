@@ -2821,6 +2821,53 @@ app.post("/api/admin/payment-requests/:id/approve", adminRateLimiter, async (req
     };
     serverPayments.set(paymentRecord.id, paymentRecord);
 
+    if (supabaseServer && hasSupabaseServiceRole) {
+      const providerTransactionId = String(targetRequest.transaction_id || targetRequest.transactionId || requestId);
+      const { data: persistedManualSubscription, error: manualSubscriptionError } = await supabaseServer
+        .from("subscriptions")
+        .upsert({
+          user_id: userId,
+          plan: "lifetime",
+          status: "active",
+          provider: "manual",
+          provider_customer_id: userId,
+          provider_subscription_id: `manual_${requestId}`,
+          current_period_start: nowIso,
+          current_period_end: new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000).toISOString(),
+          cancel_at_period_end: false,
+          product_id: "snapfind_pro_lifetime",
+          order_id: providerTransactionId,
+          platform: "manual",
+          auto_renewing: false,
+          price_currency_code: "PKR",
+          price_amount_micros: 5999000000,
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_subscription_id" })
+        .select("id")
+        .single();
+      if (manualSubscriptionError || !persistedManualSubscription?.id) {
+        throw new Error(`Could not persist manual subscription: ${manualSubscriptionError?.message || "missing database id"}`);
+      }
+      updatedEntitlement.activeSubscriptionId = persistedManualSubscription.id;
+      const { error: manualPaymentError } = await supabaseServer
+        .from("payment_transactions")
+        .upsert({
+          user_id: userId,
+          provider: "manual",
+          provider_transaction_id: providerTransactionId,
+          product_id: "snapfind_pro_lifetime",
+          amount: 5999,
+          currency: "PKR",
+          status: "succeeded",
+          is_sandbox: false,
+          metadata: { payment_request_id: requestId, payment_method: targetRequest.payment_method || targetRequest.paymentMethod || "manual" },
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_transaction_id" });
+      if (manualPaymentError) throw new Error(`Could not persist manual payment: ${manualPaymentError.message}`);
+    } else if (process.env.NODE_ENV === "production") {
+      throw new Error("Durable billing database is required to approve payments in production.");
+    }
+
     serverSubscriptionEvents.push({
       id: `evt_manual_${Date.now()}`,
       userId,
@@ -2859,7 +2906,7 @@ app.post("/api/admin/payment-requests/:id/approve", adminRateLimiter, async (req
     // Sync to Supabase if configured
     if (supabaseServer) {
       try {
-        await supabaseServer
+        const { error: requestUpdateError } = await supabaseServer
           .from("payment_requests")
           .update({
             status: "approved",
@@ -2867,7 +2914,9 @@ app.post("/api/admin/payment-requests/:id/approve", adminRateLimiter, async (req
             verified_by: verifier,
             updated_at: nowIso,
           })
-          .eq("id", requestId);
+          .eq("id", requestId)
+          .eq("user_id", userId);
+        if (requestUpdateError) throw requestUpdateError;
 
         await syncEntitlementToSupabase(updatedEntitlement);
 
