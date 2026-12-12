@@ -131,6 +131,21 @@ class SubscriptionManagerService {
         if (parsed && typeof parsed === "object") {
           // Check if subscription or founder benefit has expired
           const now = Date.now();
+          const isLifetimeFounder = Boolean(parsed.isFounder && !parsed.founderExpiresAt);
+          const lastServerSync = Number(localStorage.getItem(STORAGE_KEYS.OFFLINE_GRACE_TIMESTAMP) || 0);
+          const offlineGraceExpired = !isLifetimeFounder &&
+            Boolean(parsed.isPro) &&
+            (!Number.isFinite(lastServerSync) || lastServerSync <= 0 || now - lastServerSync > 72 * 60 * 60 * 1000);
+          if (offlineGraceExpired) {
+            parsed.isPro = false;
+            parsed.isFounder = false;
+            parsed.tier = "Free";
+            parsed.plan = "free";
+            parsed.features = { ...PLAN_CONFIG.free.features };
+            parsed.maxScreenshots = PLAN_CONFIG.free.features.maxIndexedScreenshots;
+            parsed.canCloudSync = false;
+            parsed.status = "offline_grace_expired";
+          }
           if (parsed.expiresAt && new Date(parsed.expiresAt).getTime() < now) {
             parsed.isPro = false;
             parsed.tier = "Free";
