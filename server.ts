@@ -4315,6 +4315,7 @@ app.get("/api/billing/paddle-config", (req, res) => {
 // Endpoint: Secure Paddle Payment Webhook (POST /api/payments/paddle/webhook)
 app.post("/api/payments/paddle/webhook", async (req, res) => {
   const startTime = Date.now();
+  let reservedWebhookEventId: string | null = null;
 
   // 1. Retrieve secret key strictly from server-side environment variables (PADDLE_WEBHOOK_SECRET preferred)
   const webhookSecret =
@@ -4353,16 +4354,43 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
     }
 
     // Determine an authoritative unique event identifier for idempotency
-    const effectiveEventId = event_id || data?.id || `evt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    if (typeof event_id !== "string" || !event_id.trim()) {
+      return res.status(400).json({ success: false, error: "Paddle event_id is required for idempotent processing." });
+    }
+    const effectiveEventId = event_id.trim();
 
-    // 3. Idempotency Check: Reject duplicates to prevent duplicate grants, double seats, or state corruption
-    if (processedPaddleEvents.has(effectiveEventId)) {
-      console.log(`[PaddleWebhook] Idempotent skip: Event ${effectiveEventId} (${event_type}) has already been processed.`);
-      return res.status(200).json({
-        success: true,
-        message: "Webhook event already processed (idempotent duplicate).",
-        eventId: effectiveEventId,
+    // Vercel instances are ephemeral: reserve and deduplicate events in Postgres before granting anything.
+    if (!supabaseServer || !hasSupabaseServiceRole) {
+      return res.status(503).json({ success: false, error: "Durable billing storage is unavailable; webhook was not processed." });
+    }
+    const { data: priorEvent, error: priorEventError } = await supabaseServer
+      .from("billing_webhook_events")
+      .select("status")
+      .eq("event_id", effectiveEventId)
+      .maybeSingle();
+    if (priorEventError) {
+      console.error("[PaddleWebhook] Could not check durable event idempotency:", priorEventError.message);
+      return res.status(503).json({ success: false, error: "Could not verify webhook idempotency." });
+    }
+    if (priorEvent && ["processed", "ignored"].includes(String(priorEvent.status))) {
+      return res.status(200).json({ success: true, message: "Webhook event already handled.", eventId: effectiveEventId });
+    }
+    if (!priorEvent) {
+      const { error: reserveError } = await supabaseServer.from("billing_webhook_events").insert({
+        event_id: effectiveEventId,
+        provider: "paddle",
+        event_type,
+        status: "processing",
+        payload: { event_id: effectiveEventId, event_type, occurred_at: occurred_at || null },
       });
+      if (reserveError && reserveError.code !== "23505") {
+        console.error("[PaddleWebhook] Could not reserve webhook event:", reserveError.message);
+        return res.status(503).json({ success: false, error: "Could not reserve webhook event." });
+      }
+    }
+    reservedWebhookEventId = effectiveEventId;
+    if (processedPaddleEvents.has(effectiveEventId)) {
+      return res.status(200).json({ success: true, message: "Webhook event already processed.", eventId: effectiveEventId });
     }
 
     console.log(`[PaddleWebhook] Processing verified event: ${event_type} | Event ID: ${effectiveEventId}`);
@@ -4404,43 +4432,32 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       }
     }
 
-    if (!userId) {
-      userId = `paddle_user_${data?.customer_id || Date.now()}`;
+    if (typeof userId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) {
+      await supabaseServer.from("billing_webhook_events")
+        .update({ status: "ignored", processed_at: new Date().toISOString(), error_message: "Could not map Paddle customer to a SnapFind account." })
+        .eq("event_id", effectiveEventId);
+      return res.status(200).json({ success: true, ignored: true, message: "Customer could not be mapped to an account; no entitlement granted." });
     }
 
-    // Determine plan type from item description, custom data, price ID, or transaction amount
-    const priceDescription = (data?.items?.[0]?.price?.description || data?.items?.[0]?.price?.name || "").toLowerCase();
-    const customPlan = (customData.plan || customData.planType || "").toLowerCase();
+    // Plan is determined only by server-configured Paddle Price IDs.
+    // Never infer entitlements from user-controlled custom_data, descriptions, or transaction amounts.
     const priceId = data?.items?.[0]?.price?.id || data?.items?.[0]?.price_id || "";
-    const founderPriceId = process.env.PADDLE_PRICE_ID_FOUNDER || process.env.VITE_PADDLE_PRICE_ID_FOUNDER || "";
-    const amountVal = parseFloat(data?.details?.totals?.total || data?.items?.[0]?.price?.unit_price?.amount || "0");
-    const currency = data?.currency_code || data?.details?.totals?.currency_code || "PKR";
-
-    let plan: "monthly" | "yearly" | "lifetime" | "founder" = "monthly";
-    if (
-      customPlan === "founder" ||
-      priceDescription.includes("founder") ||
-      (founderPriceId && priceId === founderPriceId) ||
-      amountVal === 4999
-    ) {
-      plan = "founder";
-    } else if (
-      customPlan === "lifetime" ||
-      priceDescription.includes("lifetime") ||
-      amountVal >= 5500 ||
-      (currency === "USD" && amountVal >= 18)
-    ) {
-      plan = "lifetime";
-    } else if (
-      customPlan === "yearly" ||
-      priceDescription.includes("year") ||
-      amountVal >= 1800 ||
-      (currency === "USD" && amountVal >= 6)
-    ) {
-      plan = "yearly";
-    } else {
-      plan = "monthly";
+    const amountVal = Number(data?.details?.totals?.total || data?.items?.[0]?.price?.unit_price?.amount || "0");
+    const currency = data?.currency_code || data?.details?.totals?.currency_code || "USD";
+    const configuredPricePlans: Array<[string, "monthly" | "yearly" | "lifetime" | "founder"]> = [
+      [process.env.PADDLE_PRICE_ID_MONTHLY || process.env.VITE_PADDLE_PRICE_ID_MONTHLY || "", "monthly"],
+      [process.env.PADDLE_PRICE_ID_YEARLY || process.env.VITE_PADDLE_PRICE_ID_YEARLY || "", "yearly"],
+      [process.env.PADDLE_PRICE_ID_LIFETIME || process.env.VITE_PADDLE_PRICE_ID_LIFETIME || "", "lifetime"],
+      [process.env.PADDLE_PRICE_ID_FOUNDER || process.env.VITE_PADDLE_PRICE_ID_FOUNDER || "", "founder"],
+    ];
+    const planEntry = configuredPricePlans.find(([configuredId]) => configuredId && configuredId === priceId);
+    if (!planEntry) {
+      await supabaseServer.from("billing_webhook_events")
+        .update({ status: "ignored", processed_at: new Date().toISOString(), error_message: "Unconfigured Paddle price ID." })
+        .eq("event_id", effectiveEventId);
+      return res.status(200).json({ success: true, ignored: true, message: "Unconfigured price ID; no entitlement granted." });
     }
+    const plan = planEntry[1];
 
     // 5. Handle Paddle Event Types
     const isCompletedTransaction =
@@ -4504,6 +4521,13 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         });
       }
 
+      if (plan === "founder" && !assignedFounderNumber) {
+        await supabaseServer.from("billing_webhook_events")
+          .update({ status: "ignored", processed_at: new Date().toISOString(), error_message: "Founder price received without an existing verified founder seat." })
+          .eq("event_id", effectiveEventId);
+        return res.status(200).json({ success: true, ignored: true, message: "No verified founder seat exists; no founder entitlement granted." });
+      }
+
       // A. Update Subscription Record
       const subscriptionRecord = {
         id: subId,
@@ -4527,6 +4551,33 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       };
       serverSubscriptions.set(subId, subscriptionRecord);
 
+      const providerSubscriptionId = String(data?.subscription_id || `paddle_transaction_${orderId}`);
+      const { data: persistedSubscription, error: subscriptionPersistError } = await supabaseServer
+        .from("subscriptions")
+        .upsert({
+          user_id: userId,
+          plan: isCompletedTransaction ? plan : plan,
+          status: "active",
+          provider: "paddle",
+          provider_customer_id: data?.customer_id || null,
+          provider_subscription_id: providerSubscriptionId,
+          current_period_start: data?.current_billing_period?.starts_at || nowIso,
+          current_period_end: expiryDate.toISOString(),
+          cancel_at_period_end: Boolean(data?.scheduled_change?.action === "cancel"),
+          product_id: `snapfind_pro_${plan}`,
+          order_id: orderId,
+          platform: "web_paddle",
+          auto_renewing: plan !== "lifetime" && plan !== "founder",
+          price_currency_code: currency,
+          price_amount_micros: Math.round(amountVal * 1000000),
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_subscription_id" })
+        .select("id")
+        .single();
+      if (subscriptionPersistError || !persistedSubscription?.id) {
+        throw new Error(`Could not persist Paddle subscription: ${subscriptionPersistError?.message || "missing database id"}`);
+      }
+
       // B. Update Payment Transaction Record
       const paymentRecord = {
         id: paymentId,
@@ -4544,6 +4595,21 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         updatedAt: nowIso,
       };
       serverPayments.set(paymentId, paymentRecord);
+      const { error: paymentPersistError } = await supabaseServer
+        .from("payment_transactions")
+        .upsert({
+          user_id: userId,
+          provider: "paddle",
+          provider_transaction_id: String(orderId),
+          product_id: `snapfind_pro_${plan}`,
+          amount: amountVal,
+          currency,
+          status: "succeeded",
+          is_sandbox: process.env.PADDLE_ENVIRONMENT === "sandbox",
+          metadata: { event_id: effectiveEventId, provider_subscription_id: providerSubscriptionId },
+          updated_at: nowIso,
+        }, { onConflict: "provider,provider_transaction_id" });
+      if (paymentPersistError) throw new Error(`Could not persist Paddle payment: ${paymentPersistError.message}`);
 
       // C. Update Authoritative Entitlement Record
       const existingEnt = serverEntitlements.get(userId);
@@ -4565,7 +4631,7 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
         canCloudSync: true,
         canAiMultimodalSearch: true,
         priorityProcessing: true,
-        activeSubscriptionId: subId,
+        activeSubscriptionId: persistedSubscription.id,
         productId: `snapfind_pro_${plan}`,
         expiresAt: expiryDate.toISOString(),
         autoRenewing: plan !== "lifetime" && plan !== "founder",
@@ -4575,9 +4641,7 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       serverEntitlements.set(userId, updatedEntitlement);
 
       // D. Sync Entitlements and Profiles to Supabase
-      syncEntitlementToSupabase(updatedEntitlement).catch((err) => {
-        console.warn("[PaddleWebhook] Supabase sync error:", err);
-      });
+      await syncEntitlementToSupabase(updatedEntitlement);
 
       // E. Generate in-app user notification
       const notifId = `notif_paddle_${effectiveEventId}`;
@@ -4669,7 +4733,11 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       createdAt: nowIso,
     });
 
-    // 7. Mark event as processed (Idempotency) & persist disk state
+    // 7. Persist the durable idempotency completion marker before acknowledging Paddle.
+    const { error: eventCompleteError } = await supabaseServer.from("billing_webhook_events")
+      .update({ status: "processed", processed_at: new Date().toISOString(), error_message: null })
+      .eq("event_id", effectiveEventId);
+    if (eventCompleteError) throw new Error(`Could not mark Paddle event processed: ${eventCompleteError.message}`);
     processedPaddleEvents.add(effectiveEventId);
     saveBillingStateToDisk();
 
@@ -4683,6 +4751,11 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
     });
   } catch (err: any) {
     console.error("[PaddleWebhook] Internal processing exception:", err?.message || err);
+    if (reservedWebhookEventId && supabaseServer) {
+      await supabaseServer.from("billing_webhook_events")
+        .update({ status: "failed", error_message: String(err?.message || "Processing failed").slice(0, 500) })
+        .eq("event_id", reservedWebhookEventId);
+    }
     return res.status(500).json({
       success: false,
       error: "Internal server error while processing webhook.",
