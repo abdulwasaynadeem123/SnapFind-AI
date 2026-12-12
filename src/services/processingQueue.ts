@@ -600,7 +600,10 @@ class ProcessingQueueService {
     }
 
     if (!rawSource || !rawSource.startsWith("data:image")) {
-      rawSource = job.imageUri;
+      if (job.imageUri?.startsWith("content://")) {
+        throw new Error("Native media could not be read. The job remains retryable; check gallery permission and retry.");
+      }
+      throw new Error("Image data is unavailable. The job cannot be marked as indexed.");
     }
 
     // Compute SHA-256 hash for duplicate check
@@ -1083,8 +1086,16 @@ class ProcessingQueueService {
       try {
         this.updateJobState(job, "AI Analysis", 50);
         let rawSource = job.base64Data || job.imageUri;
+        if ((!rawSource || !rawSource.startsWith("data:image")) && job.imageUri?.startsWith("content://") && Capacitor.isNativePlatform()) {
+          const mediaData = await SnapFindMediaScanner.readMediaAsBase64({
+            uri: job.imageUri,
+            maxDimension: 1600,
+            thumbnailMax: 320,
+          });
+          rawSource = mediaData?.base64Data || "";
+        }
         if (!rawSource || !rawSource.startsWith("data:image")) {
-          rawSource = job.imageUri;
+          throw new Error("Unable to re-read native image for cloud enrichment; leaving job pending.");
         }
 
         const optResult = await optimizeImageForPipeline(rawSource, {
@@ -1095,8 +1106,14 @@ class ProcessingQueueService {
         });
         const optimizedBase64 = optResult.optimizedBase64 || rawSource;
 
-        if (optimizedBase64 && optimizedBase64.startsWith("data:image")) {
+        if (!optimizedBase64 || !optimizedBase64.startsWith("data:image")) {
+          throw new Error("Image optimization returned no usable image data.");
+        }
+        {
           const aiRes = await analyzeScreenshotImage(optimizedBase64, job.fileName);
+          if (!aiRes.success || !aiRes.analysis) {
+            throw new Error("AI enrichment did not complete; job remains pending.");
+          }
           if (aiRes.success && aiRes.analysis) {
             const analysis = aiRes.analysis;
             const existingItem = stored.find((s) => s.id === job.imageId);
@@ -1140,7 +1157,9 @@ class ProcessingQueueService {
         job.errorMessage = undefined;
         job.base64Data = undefined;
       } catch (err: any) {
-        console.warn(`[ProcessingQueue] Failed resuming job ${job.id}:`, err);
+        job.status = "waiting_for_network";
+        job.errorMessage = err?.message || "Cloud enrichment is still pending.";
+        console.warn(`[ProcessingQueue] Failed resuming job ${job.id}; keeping it pending:`, err?.message || err);
       }
     }
 
