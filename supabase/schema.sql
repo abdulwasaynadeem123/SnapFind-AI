@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     email TEXT UNIQUE NOT NULL,
     avatar_url TEXT,
     storage_limit_mb INTEGER NOT NULL DEFAULT 5000,
-    is_pro BOOLEAN NOT NULL DEFAULT TRUE
+    is_pro BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- Enable RLS on profiles
