@@ -1,7 +1,6 @@
 import { StorageProvider } from "./types";
 import { ScreenshotItem, AppSettings, SearchHistoryItem, UserProfile } from "../../types";
 import { DEFAULT_SETTINGS, DEFAULT_USER, normalizeScreenshotItem } from "../storage.ts";
-import { INITIAL_SAMPLE_SCREENSHOTS } from "../../data/sampleScreenshots";
 
 export class IndexedDBStorageProvider implements StorageProvider {
   private dbName = "SnapFindDB_v1";
@@ -78,11 +77,10 @@ export class IndexedDBStorageProvider implements StorageProvider {
         }
       }
 
-      if (itemsToMigrate.length === 0) {
-        itemsToMigrate = INITIAL_SAMPLE_SCREENSHOTS.map(normalizeScreenshotItem);
+      // Never seed a real user's empty library with demo screenshots.
+      if (itemsToMigrate.length > 0) {
+        await this.saveAllScreenshots(itemsToMigrate);
       }
-
-      await this.saveAllScreenshots(itemsToMigrate);
 
       // 2. Settings Migration
       const rawSettings = localStorage.getItem("snapfind_settings_v1");
