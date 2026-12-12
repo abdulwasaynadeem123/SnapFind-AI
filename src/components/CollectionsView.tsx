@@ -237,6 +237,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
       type: "info",
     });
     setDeleteTarget(null);
+    setDeleteWithPhotos(false);
   };
 
   const handleMergeSubmit = (e: React.FormEvent) => {
@@ -764,6 +765,7 @@ export const CollectionsView: React.FC<CollectionsViewProps> = ({
                           <button
                             onClick={() => {
                               setActiveMenuCollection(null);
+                              setDeleteWithPhotos(false);
                               setDeleteTarget(col.name);
                             }}
                             className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-600/20 rounded-xl transition-all"
