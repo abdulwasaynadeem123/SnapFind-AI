@@ -4375,6 +4375,9 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
     if (priorEvent && ["processed", "ignored"].includes(String(priorEvent.status))) {
       return res.status(200).json({ success: true, message: "Webhook event already handled.", eventId: effectiveEventId });
     }
+    if (priorEvent && priorEvent.status === "processing") {
+      return res.status(409).json({ success: false, error: "Webhook event is already being processed; retry shortly." });
+    }
     if (!priorEvent) {
       const { error: reserveError } = await supabaseServer.from("billing_webhook_events").insert({
         event_id: effectiveEventId,
@@ -4454,13 +4457,16 @@ app.post("/api/payments/paddle/webhook", async (req, res) => {
       [process.env.PADDLE_PRICE_ID_FOUNDER || process.env.VITE_PADDLE_PRICE_ID_FOUNDER || "", "founder"],
     ];
     const planEntry = configuredPricePlans.find(([configuredId]) => configuredId && configuredId === priceId);
-    if (!planEntry) {
+    const isTerminationWebhook = [
+      "subscription.canceled", "subscription.past_due", "subscription.paused", "subscription_cancelled",
+    ].includes(event_type);
+    if (!planEntry && !isTerminationWebhook) {
       await supabaseServer.from("billing_webhook_events")
         .update({ status: "ignored", processed_at: new Date().toISOString(), error_message: "Unconfigured Paddle price ID." })
         .eq("event_id", effectiveEventId);
       return res.status(200).json({ success: true, ignored: true, message: "Unconfigured price ID; no entitlement granted." });
     }
-    const plan = planEntry[1];
+    const plan: "monthly" | "yearly" | "lifetime" | "founder" = planEntry?.[1] || "monthly";
 
     // 5. Handle Paddle Event Types
     const isCompletedTransaction =
