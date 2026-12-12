@@ -69,7 +69,11 @@ export function findDuplicateGroups(
   targetUserId?: string
 ): DuplicateGroup[] {
   // Filter out already deleted/trashed items
-  const activeItems = screenshots.filter((s) => !s.isDeleted && !s.is_deleted);
+  const activeItems = screenshots.filter((s) => {
+    if (s.isDeleted || s.is_deleted) return false;
+    if (!targetUserId || targetUserId === "guest") return true;
+    return (s.user_id || s.userId || "guest") === targetUserId;
+  });
 
   // Group by user_id + content_hash (Level 1: Exact)
   const groupMap = new Map<string, ScreenshotItem[]>();
@@ -142,7 +146,7 @@ export function findDuplicateGroups(
       const itemB = unmappedItems[j];
       if (pHashGroupedIds.has(itemB.id)) continue;
       const userB = itemB.user_id || itemB.userId || "guest";
-      if (userA !== "guest" && userB !== "guest" && userA !== userB) continue;
+      if (userA !== userB) continue;
 
       const pHashB = itemB.perceptual_hash || itemB.perceptualHash || itemB.pHash || "";
       if (!pHashB || pHashB.length < 16) continue;
@@ -225,7 +229,8 @@ export async function cleanupDuplicateGroup(
         await supabase
           .from("screenshots")
           .update({ is_deleted: true, deleted_at: nowIso })
-          .in("id", removedIds);
+          .in("id", removedIds)
+          .eq("user_id", group.userId);
       } else {
         await supabase
           .from("screenshots")
