@@ -1117,6 +1117,9 @@ class ProcessingQueueService {
           if (aiRes.success && aiRes.analysis) {
             const analysis = aiRes.analysis;
             const existingItem = stored.find((s) => s.id === job.imageId);
+            if (!existingItem) {
+              throw new Error("Indexed screenshot record is missing; keeping the job pending for recovery.");
+            }
             if (existingItem) {
               const enrichedItem: ScreenshotItem = normalizeScreenshotItem({
                 ...existingItem,
