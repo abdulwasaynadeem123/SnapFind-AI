@@ -409,6 +409,9 @@ export function saveStoredScreenshots(items: ScreenshotItem[]): void {
 
   const normalized = Array.from(uniqueItemsMap.values());
   cachedScreenshots = normalized;
+  for (const userId of new Set(normalized.map((item) => item.user_id || item.userId || "guest"))) {
+    searchCache.invalidateUser(userId);
+  }
 
   // Persist fast synchronous localStorage backup (lightweight metadata)
   try {
@@ -449,6 +452,9 @@ export function saveStoredScreenshotsBatch(newOrUpdatedItems: ScreenshotItem[]):
 
   const updatedList = Array.from(currentMap.values());
   cachedScreenshots = updatedList;
+  for (const userId of new Set(itemsToPersist.map((item) => item.user_id || item.userId || "guest"))) {
+    searchCache.invalidateUser(userId);
+  }
 
   try {
     const lightweight = updatedList.slice(0, 100).map((s) => ({
@@ -479,8 +485,10 @@ export function saveStoredScreenshotsBatch(newOrUpdatedItems: ScreenshotItem[]):
  */
 export function deleteStoredScreenshot(id: string): void {
   const current = loadStoredScreenshots();
+  const removed = current.find((s) => s.id === id);
   const updated = current.filter((s) => s.id !== id);
   cachedScreenshots = updated;
+  if (removed) searchCache.invalidateUser(removed.user_id || removed.userId || "guest");
 
   try {
     const lightweight = updated.slice(0, 100).map((s) => ({
@@ -503,8 +511,12 @@ export function deleteStoredScreenshotsBatch(ids: string[]): void {
   if (!ids || ids.length === 0) return;
   const idSet = new Set(ids);
   const current = loadStoredScreenshots();
+  const removedItems = current.filter((s) => idSet.has(s.id));
   const updated = current.filter((s) => !idSet.has(s.id));
   cachedScreenshots = updated;
+  for (const userId of new Set(removedItems.map((item) => item.user_id || item.userId || "guest"))) {
+    searchCache.invalidateUser(userId);
+  }
 
   try {
     const lightweight = updated.slice(0, 100).map((s) => ({
