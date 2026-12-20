@@ -2598,7 +2598,7 @@ async function getAuthenticatedUser(req: express.Request): Promise<{ id: string;
 
 // Server helper: Hardened Admin Authorization verification
 // ZERO TRUST: Never trusts client-supplied headers (x-admin-email, x-admin-role)
-// Strictly requires valid Bearer token from verified Supabase session matching ash.mary.2006@gmail.com or admin role
+// Strictly requires a valid Bearer token with an admin-controlled app_metadata role.
 async function checkAdminAuthorization(req: express.Request): Promise<{ authorized: boolean; email: string; error?: string }> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -2639,17 +2639,14 @@ async function checkAdminAuthorization(req: express.Request): Promise<{ authoriz
     const callerEmail = (data.user.email || "").toLowerCase().trim();
     const appRole = (data.user.app_metadata?.role as string) || ""; // app_metadata is admin-controlled; user_metadata is user-editable and must never grant privileges.
 
-    const isAuthorized =
-      callerEmail === "ash.mary.2006@gmail.com" ||
-      appRole === "admin" ||
-      appRole === "super_admin";
+    const isAuthorized = appRole === "admin" || appRole === "super_admin";
 
     if (!isAuthorized) {
       console.warn(`[Security:AdminDenied] Unauthorized admin access attempt from: ${callerEmail} (ID: ${data.user.id})`);
       return {
         authorized: false,
         email: callerEmail,
-        error: "Access denied. Only authorized administrators (ash.mary.2006@gmail.com) can perform this action.",
+        error: "Access denied. Only administrators with a trusted admin role can perform this action.",
       };
     }
 
@@ -2728,7 +2725,7 @@ app.post("/api/admin/payment-requests/:id/approve", adminRateLimiter, async (req
     }
 
     const requestId = req.params.id;
-    const verifier = auth.email || "ash.mary.2006@gmail.com";
+    const verifier = auth.email || "admin";
 
     let targetRequest = serverPaymentRequests.get(requestId);
 
