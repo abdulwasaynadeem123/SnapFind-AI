@@ -97,11 +97,9 @@ export class SQLiteStorageProvider implements StorageProvider {
 
     const normalized = normalizeScreenshotItem(screenshot);
     const query = `INSERT OR REPLACE INTO screenshots (id, title, fullText, summary, category, dateAdded, jsonData) VALUES (?, ?, ?, ?, ?, ?, ?);`;
-    const dateMs = normalized.dateModified
-      ? Number(normalized.dateModified)
-      : normalized.createdAt
-      ? new Date(normalized.createdAt).getTime()
-      : Date.now();
+    const rawDate = normalized.dateModified || normalized.createdAt;
+    const parsedDate = typeof rawDate === "number" ? rawDate : Date.parse(String(rawDate || ""));
+    const dateMs = Number.isFinite(parsedDate) ? parsedDate : Date.now();
 
     const values = [
       normalized.id,

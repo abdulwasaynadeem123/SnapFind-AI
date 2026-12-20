@@ -92,85 +92,24 @@ export function determinePrimaryTitle(
  * - FlexSearch indexed fields
  */
 export function printPipelineDebuggingReport(item: ScreenshotItem): void {
-  const originalFilename = item.fileName || item.file_name || "image.png";
-  const ocrText = item.ocr_text || item.fullText || "";
-  const aiTitle = item.title;
-  const aiDescription = item.ai_description || item.description || item.summary || "";
-  const keywords = item.keywords || item.keyEntities || [];
-  const tags = item.tags || [];
-  const category = item.category || "Other";
-  const objects = item.objects || item.objectsDetected || [];
+  // Screenshot OCR and image metadata can contain credentials, financial data, and personal information.
+  // Diagnostics are opt-in and never print OCR text, image URLs, or serialized screenshot records.
+  try {
+    if (typeof localStorage === "undefined" || localStorage.getItem("snapfind_debug_pipeline") !== "true") return;
+  } catch {
+    return;
+  }
 
-  const flexSearchIndexedFields = [
-    "fileName",
-    "ocr_text",
-    "fullText",
-    "title",
-    "ai_description",
-    "description",
-    "summary",
-    "keywords",
-    "tags",
-    "category",
-    "objects",
-  ];
-
-  const sqliteRecord = {
+  console.debug("[SnapFind pipeline]", {
     id: item.id,
-    title: item.title,
-    fullText: ocrText,
-    summary: item.summary,
-    category: item.category,
-    dateAdded: item.createdAt ? new Date(item.createdAt).getTime() : Date.now(),
-    jsonData: JSON.stringify(item),
-  };
-
-  const supabaseRecord = {
-    id: item.id,
-    user_id: item.userId || item.user_id || "guest",
-    title: item.title,
-    category: item.category,
-    image_url: item.imageUrl,
-    ocr_snippet: item.summary || ocrText.slice(0, 200),
-    ocr_text: ocrText,
-    full_ocr_text: ocrText,
-    ai_description: aiDescription,
-    key_entities: keywords,
-    tags: tags,
-    keywords: keywords,
-    objects: objects,
-    file_name: originalFilename,
-    file_size_kb: item.fileSizeKB || 0,
-    created_at: item.createdAt || new Date().toISOString(),
-    indexed_at: item.indexedAt || new Date().toISOString(),
-  };
-
-  console.log(`
-================================================================================
-[SNAPFIND PIPELINE AUDIT DEBUGGING REPORT]
-================================================================================
-Original filename:        ${originalFilename}
-OCR text:                 ${ocrText ? ocrText.slice(0, 300) : "(No OCR text extracted)"}
-AI title:                 ${aiTitle}
-AI description:           ${aiDescription}
-Keywords:                 ${JSON.stringify(keywords)}
-Tags:                     ${JSON.stringify(tags)}
-Category:                 ${category}
-Objects detected:         ${JSON.stringify(objects)}
---------------------------------------------------------------------------------
-Search Index Document:
-${JSON.stringify(item, null, 2)}
---------------------------------------------------------------------------------
-SQLite Record:
-${JSON.stringify(sqliteRecord, null, 2)}
---------------------------------------------------------------------------------
-Supabase Record:
-${JSON.stringify(supabaseRecord, null, 2)}
---------------------------------------------------------------------------------
-FlexSearch Indexed Fields:
-${JSON.stringify(flexSearchIndexedFields, null, 2)}
-================================================================================
-  `);
+    title: item.title || "Screenshot",
+    category: item.category || "Other",
+    processingStatus: item.processingStatus || item.processing_status || "unknown",
+    ocrCharacterCount: (item.ocr_text || item.fullText || "").length,
+    hasImage: Boolean(item.imageUrl || item.image_uri),
+    keywordCount: (item.keywords || []).length,
+    tagCount: (item.tags || []).length,
+  });
 }
 
 /**

@@ -44,6 +44,7 @@ export interface PersistedIndexingState {
   lastUpdated: string;
   error?: string;
   pausedAtIndex?: number;
+  pausedAfterCandidateId?: string;
 }
 
 export interface CandidateImage {
@@ -302,7 +303,7 @@ class IncrementalIndexingEngine {
     this.isPaused = false;
     const toRun = candidates || this.cachedCandidates;
     const state = this.getPersistedState();
-    return this.runIncrementalScan(toRun, onProgress || this.currentProgressCallback, state.pausedAtIndex || 0);
+    return this.runIncrementalScan(toRun, onProgress || this.currentProgressCallback, state.pausedAfterCandidateId || state.pausedAtIndex || 0);
   }
 
   /**
@@ -338,7 +339,7 @@ class IncrementalIndexingEngine {
   public async runIncrementalScan(
     candidates: CandidateImage[],
     onProgress?: (event: IndexingProgressEvent) => void,
-    startIndex: number = 0
+    startIndex: number | string = 0
   ): Promise<IndexingResult> {
     if (this.isScanning) {
       return {
@@ -406,6 +407,12 @@ class IncrementalIndexingEngine {
     const modifiedCandidateIds = new Set(modifiedCandidates.map((item) => item.id));
     const toProcess = [...newCandidates, ...modifiedCandidates];
     const totalToProcess = toProcess.length;
+    const resumeIndex = typeof startIndex === "string"
+      ? (() => {
+          const lastCompletedIndex = toProcess.findIndex((item) => item.id === startIndex);
+          return lastCompletedIndex >= 0 ? lastCompletedIndex + 1 : 0;
+        })()
+      : Math.max(0, startIndex);
 
     if (totalToProcess === 0) {
       this.setLastScanTimestamp(scanStartTimeIso);
@@ -447,15 +454,15 @@ class IncrementalIndexingEngine {
       };
     }
 
-    let processedCount = startIndex;
+    let processedCount = resumeIndex;
     let newlyIndexedCount = 0;
     let modifiedUpdatedCount = 0;
     const existingScreenshots = loadStoredScreenshots();
     const updatedScreenshotsMap = new Map<string, ScreenshotItem>();
     existingScreenshots.forEach((item) => updatedScreenshotsMap.set(item.id, item));
 
-    for (let i = startIndex; i < totalToProcess; i++) {
-      if ((i - startIndex) % 4 === 0) {
+    for (let i = resumeIndex; i < totalToProcess; i++) {
+      if ((i - resumeIndex) % 4 === 0) {
         await yieldToMainThread(0);
       }
 
@@ -468,6 +475,7 @@ class IncrementalIndexingEngine {
           pendingImages: totalToProcess - i,
           skippedImages: skippedCount,
           pausedAtIndex: i,
+          pausedAfterCandidateId: i > 0 ? toProcess[i - 1]?.id : undefined,
           percent: Math.round((i / totalToProcess) * 100),
           currentStep: "Scanning...",
         });
@@ -489,6 +497,7 @@ class IncrementalIndexingEngine {
           status: "idle",
           percent: 0,
           pausedAtIndex: 0,
+          pausedAfterCandidateId: undefined,
         });
         return {
           success: false,
@@ -827,7 +836,7 @@ class IncrementalIndexingEngine {
       processedCount++;
 
       // Controlled batching: persist batch every 3 items or at the end to keep UI responsive
-      if (processedCount % 3 === 0 || processedCount === totalToProcess) {
+      if (processedCount % 3 === 0 || processedCount === totalToProcess || this.isPaused) {
         saveStoredScreenshotsBatch([newItem]);
         this.saveIndexedImageIds(indexedIds);
         this.savePersistedState({
@@ -843,7 +852,7 @@ class IncrementalIndexingEngine {
         });
       }
 
-      if ((i - startIndex + 1) % 4 === 0 || i === totalToProcess - 1) {
+      if ((i - resumeIndex + 1) % 4 === 0 || i === totalToProcess - 1) {
         await yieldToMainThread(0);
       }
     }
@@ -862,6 +871,7 @@ class IncrementalIndexingEngine {
       currentStep: "Completed",
       currentItemName: undefined,
       pausedAtIndex: 0,
+      pausedAfterCandidateId: undefined,
     });
 
     const finalList = Array.from(updatedScreenshotsMap.values());
@@ -946,9 +956,7 @@ class IncrementalIndexingEngine {
       return false;
     }
 
-    // Only record as tracked once accepted into active queue
-    indexedIds.add(candidateId);
-    this.saveIndexedImageIds(indexedIds);
+    // Queued items are tracked by ProcessingQueue. Persist indexed IDs only after successful storage.
 
     // Update last scan timestamp if candidate date is newer
     if (candidateModMs > 0) {

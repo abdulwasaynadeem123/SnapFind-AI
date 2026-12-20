@@ -21,6 +21,7 @@ class SearchCacheService {
   private imageAnalysisCache = new Map<string, any>();
   private activeAbortController: AbortController | null = null;
   private readonly TTL_MS = 3 * 60 * 1000; // 3-minute TTL for search queries
+  private datasetGeneration = new Map<string, number>();
 
   /**
    * Builds an account-isolated cache key to guarantee zero cross-user data leakage
@@ -28,7 +29,8 @@ class SearchCacheService {
   private buildKey(userId: string, query: string, category: string = "All"): string {
     const safeUser = userId || "guest";
     const cleanQuery = query.trim().toLowerCase();
-    return `${safeUser}::${category}::${cleanQuery}`;
+    const generation = this.datasetGeneration.get(safeUser) || 0;
+    return `${safeUser}::${generation}::${category}::${cleanQuery}`;
   }
 
   /**
@@ -119,14 +121,18 @@ class SearchCacheService {
       this.queryCache.clear();
       this.inFlightQueries.clear();
       this.imageAnalysisCache.clear();
+      this.datasetGeneration.clear();
       return;
     }
 
-    const prefix = `${userId}::`;
+    const safeUser = userId || "guest";
+    this.datasetGeneration.set(safeUser, (this.datasetGeneration.get(safeUser) || 0) + 1);
+    const prefix = `${safeUser}::`;
     for (const key of this.queryCache.keys()) {
-      if (key.startsWith(prefix)) {
-        this.queryCache.delete(key);
-      }
+      if (key.startsWith(prefix)) this.queryCache.delete(key);
+    }
+    for (const key of this.inFlightQueries.keys()) {
+      if (key.startsWith(prefix)) this.inFlightQueries.delete(key);
     }
   }
 

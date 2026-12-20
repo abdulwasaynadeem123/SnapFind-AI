@@ -300,7 +300,8 @@ export type SubscriptionStatus =
   | "incomplete"
   | "grace_period"
   | "on_hold"
-  | "paused";
+  | "paused"
+  | "offline_grace_expired";
 
 export interface PlanFeatureLimits {
   maxIndexedScreenshots: number;
