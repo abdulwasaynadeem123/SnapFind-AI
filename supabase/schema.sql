@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     email TEXT UNIQUE NOT NULL,
     avatar_url TEXT,
     storage_limit_mb INTEGER NOT NULL DEFAULT 5000,
-    is_pro BOOLEAN NOT NULL DEFAULT TRUE
+    is_pro BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 -- Enable RLS on profiles
@@ -20,7 +20,7 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Users can view own profile" 
     ON public.profiles FOR SELECT 
-    USING (auth.uid() = id OR (auth.jwt() ->> 'email') = 'ash.mary.2006@gmail.com');
+    USING (auth.uid() = id OR (auth.jwt() -> 'app_metadata' ->> 'role') = 'admin');
 
 CREATE POLICY "Users can update own profile" 
     ON public.profiles FOR UPDATE 
@@ -31,8 +31,7 @@ CREATE OR REPLACE FUNCTION public.protect_profile_privileges()
 RETURNS TRIGGER AS $$
 BEGIN
     -- If called by standard user (non-admin and non-service-role), prevent modification of is_pro & storage_limit_mb
-    IF (auth.jwt() ->> 'email') IS DISTINCT FROM 'ash.mary.2006@gmail.com' 
-       AND (auth.jwt() -> 'app_metadata' ->> 'role') IS DISTINCT FROM 'service_role' 
+    IF (auth.jwt() -> 'app_metadata' ->> 'role') IS DISTINCT FROM 'service_role' 
        AND (auth.jwt() -> 'app_metadata' ->> 'role') IS DISTINCT FROM 'admin' THEN
         NEW.is_pro := OLD.is_pro;
         NEW.storage_limit_mb := OLD.storage_limit_mb;
