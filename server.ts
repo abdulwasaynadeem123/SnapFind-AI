@@ -2971,7 +2971,7 @@ app.post("/api/admin/payment-requests/:id/reject", adminRateLimiter, async (req,
     const {
       rejectionReason = "Payment could not be verified. Please check Transaction ID or contact support.",
     } = req.body;
-    const verifier = auth.email || "ash.mary.2006@gmail.com";
+    const verifier = auth.email || "admin";
 
     let targetRequest = serverPaymentRequests.get(requestId);
 
