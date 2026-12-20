@@ -232,12 +232,9 @@ public class SnapFindBillingPlugin extends Plugin implements PurchasesUpdatedLis
         if (billingResult.getResponseCode() == BillingClient.BillingResponseCode.OK && purchases != null) {
             for (Purchase purchase : purchases) {
                 if (purchase.getPurchaseState() == Purchase.PurchaseState.PURCHASED) {
-                    if (!purchase.isAcknowledged() && billingClient != null) {
-                        AcknowledgePurchaseParams ackParams = AcknowledgePurchaseParams.newBuilder()
-                                .setPurchaseToken(purchase.getPurchaseToken())
-                                .build();
-                        billingClient.acknowledgePurchase(ackParams, ackResult -> {});
-                    }
+                    // Do not acknowledge here. The server must verify the purchase token
+                    // and durably persist the subscription/payment/entitlement first.
+                    // /api/billing/verify-purchase performs acknowledgement after persistence.
                     JSObject res = new JSObject();
                     res.put("success", true);
                     res.put("purchaseToken", purchase.getPurchaseToken());
